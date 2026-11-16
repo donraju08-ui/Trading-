@@ -34,6 +34,15 @@ or lose. On a 1:00 p.m. early close it moves up with the close (12:55).
 "min_reward_risk" in the config (default 1.0) only warns here; trader-risk
 enforces it.
 
+Markets: US (NYSE hours, New York time, the default) or ASX (10:00 to 16:00
+Sydney time, ASX holidays, ASX price steps). --market asx, a ticker ending in
+.AX (IAG.AX), "market": "ASX" in entry.json or trader/config.json picks the
+ASX; a bare ticker like IAG then becomes IAG.AX. On the ASX, prices round to
+the ASX step for their band: 0.1c under 10c, 0.5c from 10c to $2, 1c from $2.
+Times without a zone (--now, --flat-by) are the market's own local time.
+
+    python3 exit.py plan --market asx --symbol IAG --entry 9.10 --stop price:8.95
+
 A stop is a plan, not a guarantee: a gap or a fast market can fill past it.
 Exit codes: plan 0 = a plan, 1 = refused or an error. show 0 = a plan exists.
 """
@@ -88,9 +97,55 @@ NYSE_EARLY_CLOSE = {  # 1:00 p.m. ET
     "2026-12-24": "Christmas Eve",
     "2027-11-26": "day after Thanksgiving",
 }
-OPEN = datetime.time(9, 30)
-CLOSE = datetime.time(16, 0)
-EARLY = datetime.time(13, 0)
+# ASX trading days (continuous trading 10:00-16:00 Sydney time). Anzac Day on a
+# weekend and Boxing Day/Christmas on a weekend follow the ASX calendar.
+ASX_HOLIDAYS = {
+    "2026-01-01": "New Year's Day",
+    "2026-01-26": "Australia Day",
+    "2026-04-03": "Good Friday",
+    "2026-04-06": "Easter Monday",
+    "2026-06-08": "King's Birthday",
+    "2026-12-25": "Christmas Day",
+    "2026-12-28": "Boxing Day (observed)",
+    "2027-01-01": "New Year's Day",
+    "2027-01-26": "Australia Day",
+    "2027-03-26": "Good Friday",
+    "2027-03-29": "Easter Monday",
+    "2027-06-14": "King's Birthday",
+    "2027-12-27": "Christmas Day (observed)",
+    "2027-12-28": "Boxing Day (observed)",
+}
+ASX_EARLY_CLOSE = {  # continuous trading ends 2:00 p.m. Sydney time (closing auction 2:10)
+    "2026-12-24": "Christmas Eve",
+    "2026-12-31": "New Year's Eve",
+    "2027-12-24": "Christmas Eve",
+    "2027-12-31": "New Year's Eve",
+}
+
+MARKETS = {
+    "US": {"code": "US", "exchange": "NYSE", "zone": "ET", "tz": "America/New_York", "city": "New York",
+           "currency": "USD", "sign": "$", "holidays": NYSE_HOLIDAYS, "early": NYSE_EARLY_CLOSE,
+           "open": datetime.time(9, 30), "close": datetime.time(16, 0), "early_close": datetime.time(13, 0),
+           "early_words": "1:00 p.m.", "check": "nyse.com"},
+    "ASX": {"code": "ASX", "exchange": "ASX", "zone": "Sydney", "tz": "Australia/Sydney", "city": "Sydney",
+            "currency": "AUD", "sign": "A$", "holidays": ASX_HOLIDAYS, "early": ASX_EARLY_CLOSE,
+            "open": datetime.time(10, 0), "close": datetime.time(16, 0), "early_close": datetime.time(14, 0),
+            "early_words": "2:00 p.m.", "check": "asx.com.au"},
+}
+MKT = MARKETS["US"]
+OPEN, CLOSE, EARLY = MKT["open"], MKT["close"], MKT["early_close"]
+
+
+def set_market(code):
+    """Switch every clock, calendar and price step in this run to one market."""
+    global MKT, OPEN, CLOSE, EARLY
+    code = str(code or "US").strip().upper()
+    code = {"NYSE": "US", "NASDAQ": "US", "USA": "US", "AU": "ASX", "AUS": "ASX"}.get(code, code)
+    if code not in MARKETS:
+        raise PlanError("--market is us or asx, not %r" % code)
+    MKT = MARKETS[code]
+    OPEN, CLOSE, EARLY = MKT["open"], MKT["close"], MKT["early_close"]
+    return MKT
 
 
 class PlanError(Exception):
@@ -114,16 +169,36 @@ def eastern_offset(utc):
     return -4 if start <= naive < end else -5
 
 
+def sydney_offset(utc):
+    """Hours from UTC for Sydney: +11 in daylight time (first Sunday in October
+    2:00 AEST to first Sunday in April 3:00 AEDT, both 16:00 UTC the day before), +10 otherwise."""
+    y = utc.year
+    end = datetime.datetime.combine(_nth_sunday(y, 4, 1) - datetime.timedelta(days=1), datetime.time(16, 0))
+    start = datetime.datetime.combine(_nth_sunday(y, 10, 1) - datetime.timedelta(days=1), datetime.time(16, 0))
+    naive = utc.replace(tzinfo=None)
+    return 10 if end <= naive < start else 11
+
+
+def local_offset(utc):
+    return sydney_offset(utc) if MKT["code"] == "ASX" else eastern_offset(utc)
+
+
 def to_eastern(utc):
-    return utc.replace(tzinfo=None) + datetime.timedelta(hours=eastern_offset(utc))
+    """UTC -> the market's local wall clock (New York for US, Sydney for the ASX)."""
+    return utc.replace(tzinfo=None) + datetime.timedelta(hours=local_offset(utc))
 
 
 def eastern_to_utc(local):
-    for off in (-4, -5):
+    """The market's local wall clock -> UTC."""
+    offs = (11, 10) if MKT["code"] == "ASX" else (-4, -5)
+    for off in offs:
         utc = local - datetime.timedelta(hours=off)
-        if eastern_offset(utc) == off:
+        if local_offset(utc) == off:
             return utc
-    return local + datetime.timedelta(hours=5)
+    return local - datetime.timedelta(hours=offs[-1])
+
+
+to_local, local_to_utc = to_eastern, eastern_to_utc
 
 
 def utc_now():
@@ -135,19 +210,21 @@ def utc_of(ts):
 
 
 def parse_now(text):
-    """--now -> naive UTC. A time without an offset is New York time."""
+    """--now -> naive UTC. A time without an offset is the market's local time."""
     if not text:
         return utc_now()
     t = text.strip()
-    if t.upper().endswith(" ET"):
-        t = t[:-3].strip()
+    for z in (" ET", " AEDT", " AEST", " SYDNEY"):
+        if t.upper().endswith(z):
+            t = t[:-len(z)].strip()
+            break
     if re.match(r"^\d{1,2}:\d{2}$", t):
         t = "%s %s" % (to_eastern(utc_now()).date().isoformat(), t.zfill(5))
     t = t.replace("Z", "+00:00")
     try:
         dt = datetime.datetime.fromisoformat(t)
     except ValueError:
-        raise PlanError('--now wants a New York time like "2026-10-19 10:15" (or ...Z for UTC)')
+        raise PlanError('--now wants a %s time like "2026-10-19 10:15" (or ...Z for UTC)' % MKT["city"])
     if dt.tzinfo is None:
         return eastern_to_utc(dt)
     return (dt - dt.utcoffset()).replace(tzinfo=None)
@@ -156,7 +233,7 @@ def parse_now(text):
 def parse_hhmm(text, what):
     m = re.match(r"^\s*(\d{1,2}):(\d{2})\s*$", str(text))
     if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
-        raise PlanError("%s wants a New York time like 15:55, not %r" % (what, text))
+        raise PlanError("%s wants a %s time like 15:55, not %r" % (what, MKT["city"], text))
     return datetime.time(int(m.group(1)), int(m.group(2)))
 
 
@@ -185,10 +262,10 @@ def ampm(t):
 
 
 def session(d):
-    """(open_time, close_time) in New York time, or None if closed all day."""
-    if d.weekday() >= 5 or d.isoformat() in NYSE_HOLIDAYS:
+    """(open_time, close_time) in the market's local time, or None if closed all day."""
+    if d.weekday() >= 5 or d.isoformat() in MKT["holidays"]:
         return None
-    return OPEN, (EARLY if d.isoformat() in NYSE_EARLY_CLOSE else CLOSE)
+    return OPEN, (EARLY if d.isoformat() in MKT["early"] else CLOSE)
 
 
 # ---------------------------------------------------------------- money math (Decimal, to the cent)
@@ -202,18 +279,38 @@ def D(x, what="a number"):
         raise PlanError("%s is not a number: %r" % (what, x))
 
 
+def tick(x):
+    """The price step for a price: a cent in the US; on the ASX 0.1c under 10c,
+    0.5c from 10c to under $2, 1c from $2."""
+    if MKT["code"] == "ASX":
+        p = D(x)
+        if p < Decimal("0.10"):
+            return Decimal("0.001")
+        if p < Decimal("2.00"):
+            return Decimal("0.005")
+    return CENT
+
+
+def _to_step(x, rounding):
+    x = D(x)
+    step = tick(x)
+    return ((x / step).to_integral_value(rounding=rounding) * step).quantize(step)
+
+
 def cents(x):
-    """Round half up to the cent."""
-    return D(x).quantize(CENT, rounding=ROUND_HALF_UP)
+    """Round half up to the market's price step (the cent in the US)."""
+    return _to_step(x, ROUND_HALF_UP)
 
 
 def floor_cents(x):
-    """A long's stop: round down, away from the entry."""
-    return D(x).quantize(CENT, rounding=ROUND_FLOOR)
+    """A long's stop: round down to the price step, away from the entry."""
+    return _to_step(x, ROUND_FLOOR)
 
 
 def money(x):
-    return "$%s" % format(D(x).quantize(CENT), ",f")
+    v = D(x)
+    q = v.quantize(CENT) if v == v.quantize(CENT) else v.quantize(Decimal("0.001"))
+    return "%s%s" % (MKT["sign"], format(q, ",f"))
 
 
 def num(x):
@@ -283,7 +380,7 @@ def compute(entry, stop_rule, stop_param, target_rule, target_param, or_high=Non
         if stop_rule == "or_mid":
             raw = (oh + ol) / 2
             label = "opening-range midpoint"
-            detail = "(%s + %s) / 2 = $%s" % (money(oh), money(ol), num(raw))
+            detail = "(%s + %s) / 2 = %s%s" % (money(oh), money(ol), MKT["sign"], num(raw))
         else:
             raw, label = ol, "opening-range low"
     elif stop_rule == "price":
@@ -291,20 +388,20 @@ def compute(entry, stop_rule, stop_param, target_rule, target_param, or_high=Non
     elif stop_rule == "pct":
         raw = e * (1 - stop_param / 100)
         label = "%s%% under the entry" % num(stop_param)
-        detail = "%s x (1 - %s%%) = $%s" % (money(e), num(stop_param), num(raw))
+        detail = "%s x (1 - %s%%) = %s%s" % (money(e), num(stop_param), MKT["sign"], num(raw))
     elif stop_rule == "atr":
         if atr is None:
             raise PlanError("an atr stop needs the session's bars")
         a = D(round(atr, 6))
         raw = e - stop_param * a
         label = "%s x ATR(%d) under the entry" % (num(stop_param), atr_bars)
-        detail = "ATR $%s over the %d bars to the entry%s" % (
-            num(a.quantize(Decimal("0.0001"))), atr_bars, " (fewer than 14 so far)" if atr_bars < ATR_BARS else "")
+        detail = "ATR %s%s over the %d bars to the entry%s" % (
+            MKT["sign"], num(a.quantize(Decimal("0.0001"))), atr_bars, " (fewer than 14 so far)" if atr_bars < ATR_BARS else "")
     else:
         raise PlanError("unknown stop rule %r" % stop_rule)
     stop = floor_cents(raw)
     if stop != D(raw):
-        detail = (detail + ", rounded down" if detail else "$%s rounded down" % num(raw))
+        detail = (detail + ", rounded down" if detail else "%s%s rounded down" % (MKT["sign"], num(raw)))
     if stop >= e:
         raise PlanError("the stop %s (%s) is at or above the entry %s: a long's stop goes under the entry"
                         % (money(stop), label, money(e)))
@@ -315,7 +412,7 @@ def compute(entry, stop_rule, stop_param, target_rule, target_param, or_high=Non
     if risk < floor_risk:
         raise PlanError("the stop is %s under the entry, less than 0.05%% of the price (%s on %s): too tight to "
                         "survive the spread, normal wiggle would stop you out. Widen it."
-                        % (money(risk), money(floor_risk.quantize(CENT, rounding=ROUND_HALF_UP)), money(e)))
+                        % (money(risk), money(floor_risk.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)), money(e)))
     if target_rule == "r":
         target = cents(e + target_param * risk)
         t_label = r_label(target_param)
@@ -390,8 +487,14 @@ def read_text(path):
         return fh.read()
 
 
+def yahoo_symbol(sym):
+    """BRK.B -> BRK-B in the US; ASX tickers keep their .AX suffix."""
+    s = sym.upper()
+    return s if s.endswith(".AX") else s.replace(".", "-")
+
+
 def load_chart(sym, interval, day, offline=None):
-    ysym = sym.upper().replace(".", "-")
+    ysym = yahoo_symbol(sym)
     if offline:
         path = offline
         if os.path.isdir(offline):
@@ -440,7 +543,7 @@ def load_chart(sym, interval, day, offline=None):
 
 
 def session_bars(chart, day, interval, upto_slot=None, now_utc=None):
-    """Closed, on-grid bars of one New York session, oldest first (the live tick is dropped)."""
+    """Closed, on-grid bars of one local session, oldest first (the live tick is dropped)."""
     step = INTERVALS[interval]
     s = session(day)
     if not s:
@@ -503,7 +606,7 @@ def read_config(path):
 
 
 def resolve_flat_by(day, explicit, cfg, entry_time):
-    """(HH:MM, note). The config's flat-by moves up with a 1:00 p.m. early close."""
+    """(HH:MM, note). The config's flat-by moves up with an early close."""
     t = parse_hhmm(explicit or cfg.get("flat_by") or DEFAULTS["flat_by"], "--flat-by" if explicit else "flat_by")
     note = ""
     s = session(day) if day else None
@@ -517,11 +620,51 @@ def resolve_flat_by(day, explicit, cfg, entry_time):
             if moved.time() <= OPEN:
                 raise PlanError("flat_by %s in the config is at or after the close" % hm(t))
             t = moved.time()
-            note = "moved up for the 1:00 p.m. early close (%s)" % NYSE_EARLY_CLOSE.get(day.isoformat(), "")
+            note = "moved up for the %s early close (%s)" % (MKT["early_words"], MKT["early"].get(day.isoformat(), ""))
     if entry_time and entry_time >= t:
         raise PlanError("the entry at %s is at or after your flat-by %s: there is no time left to hold it"
                         % (ampm(entry_time), hm(t)))
     return hm(t), note
+
+
+def market_symbol(sym):
+    """IAG -> IAG.AX on the ASX; anything else unchanged (upper case)."""
+    s = str(sym or "").strip().upper()
+    if s and MKT["code"] == "ASX" and "." not in s:
+        s += ".AX"
+    return s
+
+
+def pick_market(a, doc_path=None):
+    """--market, then a .AX ticker, then "market" in the entry/plan file, then the config, then US."""
+    if getattr(a, "market", None):
+        return set_market(a.market)
+    sym = getattr(a, "symbol", None)
+    if sym:
+        if str(sym).upper().endswith(".AX"):
+            return set_market("ASX")
+    else:
+        path = doc_path or getattr(a, "from_path", None) or "trader/entry.json"
+        if path and os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    doc = json.load(fh)
+                if doc.get("market"):
+                    return set_market(doc["market"])
+                if str(doc.get("symbol") or "").upper().endswith(".AX"):
+                    return set_market("ASX")
+            except (OSError, ValueError, AttributeError):
+                pass
+    cfg = getattr(a, "config", None)
+    if cfg and os.path.exists(cfg):
+        try:
+            with open(cfg, encoding="utf-8") as fh:
+                m = json.load(fh).get("market")
+            if m:
+                return set_market(m)
+        except (OSError, ValueError, AttributeError):
+            pass
+    return set_market("US")
 
 
 def gather(a):
@@ -535,7 +678,7 @@ def gather(a):
             raise PlanError("--symbol needs --entry PRICE")
         if (a.or_high is None) != (a.or_low is None):
             raise PlanError("give both --or-high and --or-low, or neither")
-        info = {"symbol": a.symbol.upper(), "entry": a.entry, "setup": a.setup or ("orb" if a.or_high is not None else "level"),
+        info = {"symbol": market_symbol(a.symbol), "entry": a.entry, "setup": a.setup or ("orb" if a.or_high is not None else "level"),
                 "date": a.date, "entry_time": a.time, "entry_bar": a.entry_bar, "interval": a.interval or "5m",
                 "or_high": a.or_high, "or_low": a.or_low, "or_minutes": a.or_minutes, "source": "flags"}
     else:
@@ -547,7 +690,7 @@ def gather(a):
             raise PlanError("%s says %s is %s, not triggered: plan once it triggers, or give --entry PRICE to plan ahead"
                             % (path, doc.get("symbol"), doc.get("status") or "unknown"))
         orr = doc.get("opening_range") or {}
-        info = {"symbol": str(doc.get("symbol") or "").upper(), "entry": a.entry if a.entry is not None else doc.get("price"),
+        info = {"symbol": market_symbol(doc.get("symbol")), "entry": a.entry if a.entry is not None else doc.get("price"),
                 "setup": a.setup or doc.get("setup") or "orb", "date": a.date or doc.get("date"),
                 "entry_time": a.time or (doc.get("time") if a.entry is None else None),
                 "entry_bar": a.entry_bar if a.entry_bar is not None else (doc.get("bar_index") if a.entry is None else None),
@@ -597,7 +740,9 @@ def build_plan(a, now_utc):
     if info["or_high"] is not None and info["or_low"] is not None:
         orr = {"high": float(cents(info["or_high"])), "low": float(cents(info["or_low"])),
                "minutes": int(info["or_minutes"] or 15)}
-    plan = {"created_by": "trader-exit", "symbol": info["symbol"], "side": "buy", "date": day.isoformat(),
+    plan = {"created_by": "trader-exit", "symbol": info["symbol"], "market": MKT["code"],
+            "exchange": MKT["exchange"], "currency": MKT["currency"], "timezone": MKT["tz"],
+            "side": "buy", "date": day.isoformat(),
             "setup": info["setup"], "entry": float(c["entry"]),
             "entry_time": ampm(entry_time) if entry_time else None,
             "entry_bar": info["entry_bar"], "interval": info["interval"], "opening_range": orr,
@@ -621,6 +766,14 @@ def build_plan(a, now_utc):
     today = to_eastern(now_utc).date()
     if day != today:
         warnings.append("This plan is for %s, not today (%s)." % (day.isoformat(), today.isoformat()))
+    if session(day) is None:
+        why = MKT["holidays"].get(day.isoformat()) or "a weekend"
+        warnings.append("The %s is closed on %s (%s)." % (MKT["exchange"], day.isoformat(), why))
+    elif day.year not in (2026, 2027):
+        warnings.append("Holiday list covers 2026 and 2027 only: check %s for this date." % MKT["check"])
+    if MKT["code"] == "ASX":
+        warnings.append("ASX plan in A$. trader-budget, trader-risk and trader-broker are US/Alpaca-only: "
+                        "place this through your ASX broker yourself.")
     return plan, warnings
 
 
@@ -635,21 +788,22 @@ def describe(plan):
         when = " at %s" % plan["entry_time"]
         if plan.get("entry_bar") is not None:
             when += " (bar %d)" % plan["entry_bar"]
-    out = ["Exit plan: %s long, %s, %s on %s bars" % (
-        plan["symbol"], day.strftime("%a %Y-%m-%d"), setup, "5-minute" if plan["interval"] == "5m" else "1-minute")]
+    out = ["Exit plan: %s long (%s), %s, %s on %s bars" % (
+        plan["symbol"], MKT["exchange"], day.strftime("%a %Y-%m-%d"), setup, "5-minute" if plan["interval"] == "5m" else "1-minute")]
     out.append("  Entry         %s%s" % (money(plan["entry"]), when))
     out.append("  Stop          %s  %s%s" % (money(plan["stop"]), plan["stop_label"],
                                              (": " + plan["stop_detail"]) if plan.get("stop_detail") else ""))
     out.append("  Target        %s  %s" % (money(plan["target"]), plan["target_label"]))
     out.append("  Risk a share  %s (%s%% of the entry)" % (money(plan["risk_per_share"]), pct))
     out.append("  Reward:risk   %s" % ratio(plan["reward_risk"]))
-    out.append("  Flat by       %s ET, win or lose: no overnight hold" % plan["flat_by"])
+    out.append("  Flat by       %s %s, win or lose: no overnight hold" % (plan["flat_by"], MKT["zone"]))
     out.append("Set before the entry. If price hits the stop, you are out; never move it further away.")
     out.append(NOTE)
     return out
 
 
 def cmd_plan(a):
+    pick_market(a)
     now = parse_now(a.now)
     plan, warnings = build_plan(a, now)
     if a.write:
@@ -668,7 +822,11 @@ def cmd_plan(a):
         print("Note: " + w)
     if a.write:
         print("Wrote %s." % a.write)
-    print("Next: /trader-timemachine replays it, then /trader-budget sizes it to your max loss. Nothing was placed.")
+    if MKT["code"] == "ASX":
+        print("Next: size it to your max loss (max loss / risk a share = shares) and enter it in your ASX broker. "
+              "Nothing was placed.")
+    else:
+        print("Next: /trader-timemachine replays it, then /trader-budget sizes it to your max loss. Nothing was placed.")
     return 0
 
 
@@ -677,6 +835,8 @@ def cmd_show(a):
         print("No plan at %s yet. Make one: exit.py plan --write" % a.plan)
         return 1
     plan = read_json(a.plan, "plan")
+    set_market(getattr(a, "market", None) or plan.get("market") or
+               ("ASX" if str(plan.get("symbol") or "").upper().endswith(".AX") else "US"))
     for k in ("symbol", "date", "entry", "stop", "target", "risk_per_share", "reward_risk", "flat_by"):
         if plan.get(k) is None:
             raise PlanError("%s is missing %r: make a new plan with exit.py plan --write" % (a.plan, k))
@@ -709,15 +869,18 @@ def main(argv=None):
     p.add_argument("--side", default="buy", choices=["buy", "long", "sell", "short"], help="v2: buy only")
     p.add_argument("--stop", help="or-mid (orb default), or-low, price:X, pct:X, atr:K")
     p.add_argument("--target", help="2R (default), 1R, 1.5R, price:X")
-    p.add_argument("--flat-by", help="HH:MM New York (default: config flat_by, 15:55)")
+    p.add_argument("--flat-by", help="HH:MM market local time (default: config flat_by, 15:55)")
+    p.add_argument("--market", type=str.upper, choices=["US", "ASX"],
+                   help="US (default) or ASX; a .AX ticker or \"market\" in entry.json/config also picks ASX")
     p.add_argument("--config", default="trader/config.json")
     p.add_argument("--offline", metavar="PATH", help="saved Yahoo chart JSON for an atr stop")
-    p.add_argument("--now", help='pretend it is this New York time, e.g. "2026-10-19 10:15"')
+    p.add_argument("--now", help='pretend it is this market-local time, e.g. "2026-10-19 10:15"')
     p.add_argument("--write", nargs="?", const="trader/plan.json", metavar="PATH",
                    help="save the plan (default trader/plan.json)")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("show", help="print the current plan")
     p.add_argument("--plan", default="trader/plan.json")
+    p.add_argument("--market", type=str.upper, choices=["US", "ASX"])
     p.add_argument("--now")
     p.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)

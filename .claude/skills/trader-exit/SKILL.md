@@ -11,8 +11,10 @@ description: >-
   Budget Manager and Price Alerts. Long side only. Use when the user says
   "where's my stop", "set my stop and target", "plan the exit", "when do I get
   out", "stop loss", "what's my R", "risk reward", or right after
-  /trader-entry triggers, before /trader-timemachine.
-argument-hint: "[--stop or-mid|or-low|price:X|pct:X|atr:K] [--target 2R|1R|price:X]"
+  /trader-entry triggers, before /trader-timemachine. Works for US stocks
+  (NYSE, New York time) and the ASX (Sydney time, ASX holidays and price
+  steps, .AX tickers like IAG.AX): "plan my ASX trade", "IAG stop".
+argument-hint: "[--market us|asx] [--stop or-mid|or-low|price:X|pct:X|atr:K] [--target 2R|1R|price:X]"
 ---
 
 # trader-exit
@@ -32,10 +34,27 @@ python3 "${CLAUDE_SKILL_DIR}/exit.py" plan --stop or-mid --target 1R --write
 python3 "${CLAUDE_SKILL_DIR}/exit.py" plan --stop atr:1.5           # needs the session's bars (Yahoo or --offline)
 python3 "${CLAUDE_SKILL_DIR}/exit.py" plan --symbol TSLA --entry 364.18 --or-high 362.18 --or-low 354.47
 python3 "${CLAUDE_SKILL_DIR}/exit.py" show                          # the current trader/plan.json
+python3 "${CLAUDE_SKILL_DIR}/exit.py" plan --market asx --symbol IAG --entry 9.10 --stop price:8.95 --setup level --write
 ```
 
-Other flags: `--flat-by 15:55`, `--json`, `--now "2026-10-19 10:15"` (New
-York time), `--entry PRICE` with a waiting entry.json to plan ahead, `--setup
+## Markets: US and ASX
+
+| | US (default) | ASX |
+| --- | --- | --- |
+| picked by | nothing set | `--market asx`, a `.AX` ticker, or `"market": "ASX"` in entry.json or `trader/config.json` |
+| ticker | `TSLA` | `IAG` becomes `IAG.AX` (Yahoo's ASX suffix) |
+| hours | 9:30-16:00 New York (1:00 p.m. early closes) | 10:00-16:00 Sydney, AEST/AEDT (2:00 p.m. early close on 24 and 31 Dec) |
+| holidays | NYSE 2026-2027 | ASX 2026-2027: New Year, Australia Day, Good Friday, Easter Monday, King's Birthday, Christmas, Boxing Day |
+| price step | 1c | 0.1c under 10c, 0.5c from 10c to under $2, 1c from $2 |
+| money | `$` | `A$`; plan.json carries `market`, `currency` and `timezone` |
+
+`--now` and `--flat-by` times are the market's own local time. On the ASX,
+trader-budget, trader-risk and trader-broker are still US/Alpaca-only: size
+the trade by hand (max loss / risk a share = whole shares) and the user
+enters it in their own ASX broker (CommSec, Stake, nabtrade ...). Say so.
+
+Other flags: `--market us|asx`, `--flat-by 15:55`, `--json`, `--now "2026-10-19 10:15"` (the
+market's local time), `--entry PRICE` with a waiting entry.json to plan ahead, `--setup
 level`, `--offline FILE` (a saved Yahoo chart JSON for an ATR stop).
 
 ## What it reads and writes
