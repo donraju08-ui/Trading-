@@ -150,8 +150,11 @@ def show(p, legs):
         price = f"{odds:.3f}".rstrip("0")
         price += "0" * max(0, 2 - len(price.split(".")[1]))
         print(f"\nBET {i}: {book}\n  {label}\n  @ {price}\n  Bet ${stake:.2f}")
+        result = p["profits"][i - 1]
+        print(f"  If this wins: get back ${stake * odds:.2f}, {'profit' if result >= 0 else 'LOSS'} ${abs(result):.2f}")
     word = "Profit" if p["worst"] > 0 else "Worst result"
-    print(f"\n{word}: ${p['worst']:.2f} minimum ({' / '.join(f'${x:.2f}' for x in p['stakes'])} on ${p['spent']:.2f})")
+    print(f"\nTotal to bet: ${p['spent']:.2f}")
+    print(f"{word}: ${p['worst']:.2f} minimum ({' / '.join(f'${x:.2f}' for x in p['stakes'])} on ${p['spent']:.2f})")
     print(f"Return on money in: {p['worst'] / p['spent'] * 100:+.2f}%")
 
 
