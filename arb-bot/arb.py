@@ -3,6 +3,7 @@
 
   arb.py calc 2.10 2.05 --total 200     work out stakes for odds you typed in
   arb.py calc 2.10 2.05 --first 50      first bet is fixed at $50, match the rest
+  arb.py scan --free --total 200        free key: Sportsbet, TAB, Ladbrokes and others
   arb.py scan --total 200               compare live odds (needs ODDS_API_KEY)
 """
 import argparse
@@ -18,6 +19,10 @@ from zoneinfo import ZoneInfo
 
 API = "https://api.the-odds-api.com/v4/sports"
 BOOKS = {"dabble_au": "Dabble", "sportsbet": "Sportsbet", "bet365_au": "bet365"}
+# Books not known to be paid-only on the feed, for use with a free key.
+FREE_BOOKS = {"sportsbet": "Sportsbet", "tab": "TAB", "ladbrokes_au": "Ladbrokes",
+              "betr_au": "Betr", "tabtouch": "TABtouch", "unibet": "Unibet"}
+FREE_SPORTS = "basketball_nbl,cricket_big_bash,basketball_nba"
 SPORTS = ("upcoming,aussierules_afl,rugbyleague_nrl,basketball_nba,basketball_nbl,"
           "cricket_big_bash,soccer_australia_aleague,soccer_epl,americanfootball_nfl")
 
@@ -111,9 +116,9 @@ def find(events, total, step=1.0, min_profit=0.01, max_age=10, now=None):
     return sorted(hits, key=lambda h: -h["plan"]["worst"]), compared
 
 
-def fetch(sport, key):
+def fetch(sport, key, kinds="h2h,spreads,totals"):
     q = urllib.parse.urlencode({"apiKey": key, "bookmakers": ",".join(BOOKS),
-                                "markets": "h2h,spreads,totals", "oddsFormat": "decimal"})
+                                "markets": kinds, "oddsFormat": "decimal"})
     try:
         with urllib.request.urlopen(f"{API}/{sport}/odds/?{q}", timeout=20) as r:
             return json.load(r), r.headers.get("x-requests-remaining")
@@ -147,7 +152,9 @@ def main():
     g.add_argument("--first", type=float, help="fixed stake already chosen for the first odds")
     s = sub.add_parser("scan")
     s.add_argument("--total", type=float, default=100)
-    s.add_argument("--sports", default=SPORTS)
+    s.add_argument("--sports", help="comma-separated sport keys")
+    s.add_argument("--markets", help="h2h,spreads,totals; each costs 1 credit per sport")
+    s.add_argument("--free", action="store_true", help="free-key mode: other AU books, head to head only, 3 sports")
     s.add_argument("--min-profit", type=float, default=0.01)
     s.add_argument("--max-age", type=float, default=10, help="ignore odds older than this many minutes")
     s.add_argument("--tz", default="Australia/Sydney", help="time zone for start times")
@@ -166,11 +173,17 @@ def main():
 
     key = os.environ.get("ODDS_API_KEY")
     if not key:
-        sys.exit("Set ODDS_API_KEY first (the-odds-api.com; Dabble odds need a paid plan).")
+        sys.exit("Set ODDS_API_KEY first (the-odds-api.com; a free key works with --free; Dabble and bet365 need a paid plan).")
+    if a.free:
+        BOOKS.clear()
+        BOOKS.update(FREE_BOOKS)
+    sports = [x for x in (a.sports or (FREE_SPORTS if a.free else SPORTS)).split(",") if x]
+    kinds = a.markets or ("h2h" if a.free else "h2h,spreads,totals")
+    print(f"This scan uses up to {len(sports) * len(kinds.split(','))} credits.")
     events, left, ok = [], None, 0
-    for sport in filter(None, a.sports.split(",")):
+    for sport in sports:
         try:
-            got, left = fetch(sport, key)
+            got, left = fetch(sport, key, kinds)
             events += got
             ok += 1
         except RuntimeError as e:
