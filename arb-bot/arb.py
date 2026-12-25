@@ -5,6 +5,7 @@
   arb.py calc 2.10 2.05 --first 50      first bet is fixed at $50, match the rest
   arb.py scan --total 200               compare live odds (needs ODDS_API_KEY)
   arb.py scan --free --total 200        same apps, low credit: 3 sports, head to head only
+  arb.py watch --total 200              hourly check: match winner only, spreads credits over the month
   arb.py log                            this month's arbs and total profit
   arb.py log --real 3                   mark arb 3 as real after checking both apps (or --fake 3)
 
@@ -18,7 +19,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import arblog
@@ -162,6 +163,55 @@ def fetch(sport, key, kinds="h2h,spreads,totals"):
         raise RuntimeError(f"cannot connect: {getattr(e, 'reason', e)}") from None
 
 
+def credits_left(key):
+    """Credits remaining, from a feed call that is free."""
+    try:
+        with urllib.request.urlopen(f"{API}/?{urllib.parse.urlencode({'apiKey': key})}", timeout=20) as r:
+            return int(float(r.headers["x-requests-remaining"]))
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"HTTP {e.code}: {e.read().decode(errors='replace')[:200]}") from None
+    except (urllib.error.URLError, TimeoutError) as e:
+        raise RuntimeError(f"cannot connect: {getattr(e, 'reason', e)}") from None
+
+
+def checks_left(now):
+    """Hourly checks left this month, this one included: 12 a day, 8 on Sundays."""
+    count, day = 0, now.replace(hour=0, minute=0, second=0, microsecond=0)
+    while day.month == now.month:
+        for hour in range(8, 16 if day.weekday() == 6 else 20):
+            count += day.replace(hour=hour, minute=51) >= now - timedelta(minutes=30)
+        day += timedelta(days=1)
+    return max(count, 1)
+
+
+def pick_sports(playing, budget, hour):
+    """Take turns between sports when there are more playing than credits for this check."""
+    if not playing or budget < 1:
+        return []
+    start = hour * budget % len(playing) if len(playing) > budget else 0
+    return (playing[start:] + playing[:start])[:budget]
+
+
+def sports_to_watch(key, tz, hours=24):
+    now = datetime.now(timezone.utc)
+    playing = []
+    for sport in dabble.COMPETITIONS:
+        try:
+            fixtures = dabble.fetch(sport)
+        except RuntimeError as e:
+            print(f"! {sport}: {e}", file=sys.stderr)
+            continue
+        if any(f["status"] == "Open" and now < when(f["advertisedStart"]) <= now + timedelta(hours=hours)
+               and any(dabble.kind_of(m["name"]) == "h2h" for m in f["markets"]) for f in fixtures):
+            playing.append(sport)
+    left, local = credits_left(key), now.astimezone(tz)
+    budget = min(left, max(1, left // checks_left(local)))
+    chosen = pick_sports(playing, budget, local.hour)
+    print(f"Playing in the next {hours} hours: {', '.join(playing) or 'none'}")
+    print(f"Credits left: {left}. Checking now: {', '.join(chosen) or 'none'}")
+    return chosen
+
+
 KINDS = {"h2h": "Head to Head", "spreads": "Line / Handicap", "totals": "Total Points"}
 
 
@@ -206,13 +256,16 @@ def main():
     s.add_argument("--max-age", type=float, default=10, help="ignore odds older than this many minutes")
     s.add_argument("--tz", default="Australia/Sydney", help="time zone for start times")
     s.add_argument("--no-log", action="store_true", help="do not save arbs to the log")
+    w = sub.add_parser("watch")
+    w.add_argument("--total", type=float, default=100)
+    w.add_argument("--tz", default="Australia/Perth")
     lg = sub.add_parser("log")
     lg.add_argument("--month", help="YYYY-MM, default this month")
     lg.add_argument("--tz", default="Australia/Sydney")
     mk = lg.add_mutually_exclusive_group()
     mk.add_argument("--real", type=int, metavar="N", help="both apps matched the prices and rules")
     mk.add_argument("--fake", type=int, metavar="N", help="the prices or rules did not match")
-    for x in (c, s):
+    for x in (c, s, w):
         x.add_argument("--step", type=float, default=1, help="round stakes to this many dollars")
         x.add_argument("--goal", type=float, default=1, help="profit to beat when working out the least money needed")
     a = ap.parse_args()
@@ -242,6 +295,15 @@ def main():
     key = os.environ.get("ODDS_API_KEY")
     if not key:
         sys.exit("Set ODDS_API_KEY first (the-odds-api.com; a free key works).")
+    if a.cmd == "watch":
+        a.free, a.markets, a.min_profit, a.max_age, a.no_log = False, "h2h", 0.01, 10, False
+        try:
+            a.sports = ",".join(sports_to_watch(key, ZoneInfo(a.tz)))
+        except RuntimeError as e:
+            sys.exit(f"Could not check: {e}")
+        if not a.sports:
+            print("Nothing to check this time.")
+            return
     sports = [x for x in (a.sports or (FREE_SPORTS if a.free else SPORTS)).split(",") if x]
     kinds = a.markets or ("h2h" if a.free else "h2h,spreads,totals")
     print(f"This scan uses up to {len(sports) * len(kinds.split(','))} credits.")

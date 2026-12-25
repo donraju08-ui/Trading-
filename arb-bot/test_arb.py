@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 import arblog
 import dabble
-from arb import find, least, plan
+from arb import checks_left, find, least, pick_sports, plan
 
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
@@ -49,6 +49,18 @@ class T(unittest.TestCase):
         cents = least((2.1, 2.0), 200, step=0.01)
         self.assertLess(cents["spent"], 64)
         self.assertGreater(min(cents["profits"]), 1)
+
+    def test_watch_budget(self):
+        self.assertEqual(checks_left(datetime(2026, 12, 31, 19, 51)), 1)
+        self.assertEqual(checks_left(datetime(2026, 12, 31, 8, 51)), 12)
+        self.assertEqual(checks_left(datetime(2026, 12, 27, 8, 51)), 8 + 4 * 12)  # from a Sunday
+        self.assertEqual(checks_left(datetime(2026, 12, 31, 23, 0)), 1)
+
+    def test_watch_takes_turns(self):
+        seen = {x for h in range(8, 20) for x in pick_sports(list("abcde"), 1, h)}
+        self.assertEqual(seen, set("abcde"))
+        self.assertEqual(pick_sports(["a", "b"], 4, 9), ["a", "b"])
+        self.assertEqual((pick_sports([], 4, 9), pick_sports(["a"], 0, 9)), ([], []))
 
     def test_bad_input(self):
         for odds, kw in (([2], {"total": 9}), ([1, 2], {"total": 9}), ([2, 2], {"total": 0})):
