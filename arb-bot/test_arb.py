@@ -1,5 +1,7 @@
 import unittest
 from datetime import datetime, timezone
+
+import dabble
 from arb import find, plan
 
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -62,6 +64,42 @@ class T(unittest.TestCase):
                event("totals", [("Over", 2.2, 9.5), ("Under", 1.7, 9.5)], [("Over", 1.7, 10.5), ("Under", 2.2, 10.5)])]
         for e in bad:
             self.assertEqual(find([e], 100, now=NOW)[0], [])
+
+    def fixture(self, markets, name="Sydney Kings @ Perth Wildcats"):
+        f = {"name": name, "status": "Open", "advertisedStart": "2026-01-02T00:05:00.000Z",
+             "markets": [], "selections": [], "prices": []}
+        for i, (title, prices) in enumerate(markets):
+            f["markets"].append({"id": i, "name": title, "status": "open", "isDisplayed": True})
+            for sel, price in prices:
+                f["selections"].append({"id": (i, sel), "name": sel})
+                f["prices"].append({"selectionId": (i, sel), "marketId": i, "price": price})
+        return f
+
+    def feed(self, kind, outs):
+        e = event(kind, [], outs)
+        e.update(home_team="Perth Wildcats", away_team="Sydney Kings")
+        e["bookmakers"].pop(0)
+        return e
+
+    def test_dabble_merge(self):
+        e = self.feed("spreads", [("Perth Wildcats", 1.7, -3.5), ("Sydney Kings", 2.2, 3.5)])
+        f = self.fixture([("Handicap -3.5", [("Perth Wildcats -3.5", 2.2), ("Sydney Kings +3.5", 1.7)])])
+        self.assertEqual(dabble.merge([e], [f], NOW), 1)
+        hits, _ = find([e], 100, now=NOW)
+        self.assertEqual([l[0] for l in hits[0]["legs"]], ["Dabble", "Sportsbet"])
+        self.assertEqual(hits[0]["rules"], ["Handicap -3.5"])
+
+    def test_dabble_copies_never_mixed(self):
+        f = self.fixture([("Match Winner", [("Perth Wildcats", 2.5), ("Sydney Kings", 1.5)]),
+                          ("Match Winner (Inc OT)", [("Perth Wildcats", 1.5), ("Sydney Kings", 2.5)])])
+        e = self.feed("h2h", [("Perth Wildcats", 1.5), ("Sydney Kings", 1.5)])
+        dabble.merge([e], [f], NOW)
+        self.assertEqual(find([e], 100, now=NOW), ([], 2))
+
+    def test_dabble_wrong_game(self):
+        e = self.feed("h2h", [("Perth Wildcats", 1.5), ("Sydney Kings", 2.5)])
+        f = self.fixture([], name="Sydney Kings @ Cairns Taipans")
+        self.assertEqual(dabble.merge([e], [f], NOW), 0)
 
 
 unittest.main()
