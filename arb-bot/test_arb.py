@@ -103,6 +103,17 @@ class T(unittest.TestCase):
         f = self.fixture([], name="Sydney Kings @ Cairns Taipans")
         self.assertEqual(dabble.merge([e], [f], NOW), 0)
 
+    def test_dabble_short_team_name(self):
+        self.assertTrue(dabble.same("South East Melbourne Phoenix", "S.E. Melbourne Phoenix"))
+
+    def test_dabble_similar_team_names(self):
+        for home, away in (("S.E. Melbourne Phoenix", "Melbourne United"),
+                           ("Manchester City", "Manchester United")):
+            e = {"home_team": home, "away_team": away}
+            self.assertEqual((dabble.side(home, e), dabble.side(away, e)), (home, away))
+            self.assertIsNone(dabble.side("Perth Wildcats", e))
+        self.assertIsNone(dabble.side("Manchester", e))
+
     def test_log(self):
         hits, _ = find([event("h2h", [("A", 2.2), ("B", 1.7)], [("A", 1.7), ("B", 2.2)])], 100, now=NOW)
         moved, _ = find([event("h2h", [("A", 2.3), ("B", 1.7)], [("A", 1.7), ("B", 2.2)])], 100, now=NOW)

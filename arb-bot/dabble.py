@@ -33,15 +33,23 @@ def fetch(sport):
     return json.loads(r.stdout)["data"]
 
 
+def words(name):
+    return set(re.sub(r"[^a-z0-9 ]", " ", name.lower().replace("s.e.", "south east")).split())
+
+
 def same(a, b):
-    x, y = (set(re.sub(r"[^a-z0-9 ]", " ", s.lower()).split()) - FILLER for s in (a, b))
+    x, y = words(a) - FILLER, words(b) - FILLER
     return bool(x and y) and len(x & y) / min(len(x), len(y)) >= 0.6
 
 
 def side(name, event):
     """The feed's team name for a Dabble selection, or None when it is not clear."""
-    hits = [t for t in (event["home_team"], event["away_team"]) if same(name, t)]
-    return hits[0] if len(hits) == 1 else None
+    def score(team):
+        return len(words(name) & words(team)) / len(words(name) | words(team)) if same(name, team) else 0
+    home, away = event["home_team"], event["away_team"]
+    if score(home) == score(away):
+        return None
+    return home if score(home) > score(away) else away
 
 
 def kind_of(name):
