@@ -42,13 +42,12 @@ class T(unittest.TestCase):
         self.assertEqual((n, hits[0]["plan"]["worst"]), (1, 10))
         self.assertEqual([l[0] for l in hits[0]["legs"]], ["Dabble", "Sportsbet"])
 
-    def test_three_books_picks_best_two(self):
+    def test_other_books_ignored(self):
         e = event("h2h", [("A", 1.9), ("B", 1.8)], [("A", 2.2), ("B", 1.7)])
         e["bookmakers"].append({"key": "bet365_au", "markets": [{"key": "h2h",
             "last_update": "2025-12-31T23:59:00Z",
             "outcomes": [{"name": "A", "price": 1.7}, {"name": "B", "price": 2.2}]}]})
-        hits, _ = find([e], 100, now=NOW)
-        self.assertEqual([l[0] for l in hits[0]["legs"]], ["Sportsbet", "bet365"])
+        self.assertEqual(find([e], 100, now=NOW), ([], 1))
 
     def test_spread_lines(self):
         same = event("spreads", [("A", 2.2, -3.5), ("B", 1.7, 3.5)], [("A", 1.7, -3.5), ("B", 2.2, 3.5)])

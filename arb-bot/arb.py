@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Arbitrage finder and stake calculator for Dabble, Sportsbet and bet365. Never places bets.
+"""Arbitrage finder and stake calculator for Dabble and Sportsbet. Never places bets.
 
   arb.py calc 2.10 2.05 --total 200     work out stakes for odds you typed in
   arb.py calc 2.10 2.05 --first 50      first bet is fixed at $50, match the rest
   arb.py scan --total 200               compare live odds (needs ODDS_API_KEY)
   arb.py scan --free --total 200        same apps, low credit: 3 sports, head to head only
 
-Dabble prices come from Dabble itself, Sportsbet and bet365 from The Odds API.
-bet365 only appears if the API plan includes it.
+Dabble prices come from Dabble itself, Sportsbet prices from The Odds API.
 """
 import argparse
 import itertools
@@ -23,7 +22,7 @@ from zoneinfo import ZoneInfo
 import dabble
 
 API = "https://api.the-odds-api.com/v4/sports"
-BOOKS = {"dabble_au": "Dabble", "sportsbet": "Sportsbet", "bet365_au": "bet365"}
+BOOKS = {"dabble_au": "Dabble", "sportsbet": "Sportsbet"}
 FREE_SPORTS = "basketball_nbl,cricket_big_bash,basketball_nba"
 SPORTS = ",".join(dabble.COMPETITIONS)
 
@@ -130,7 +129,7 @@ def find(events, total, step=1.0, min_profit=0.01, max_age=10, now=None):
 
 
 def fetch(sport, key, kinds="h2h,spreads,totals"):
-    q = urllib.parse.urlencode({"apiKey": key, "bookmakers": "sportsbet,bet365_au",
+    q = urllib.parse.urlencode({"apiKey": key, "bookmakers": "sportsbet",
                                 "markets": kinds, "oddsFormat": "decimal"})
     try:
         with urllib.request.urlopen(f"{API}/{sport}/odds/?{q}", timeout=20) as r:
@@ -189,7 +188,7 @@ def main():
 
     key = os.environ.get("ODDS_API_KEY")
     if not key:
-        sys.exit("Set ODDS_API_KEY first (the-odds-api.com; bet365 may need a paid plan).")
+        sys.exit("Set ODDS_API_KEY first (the-odds-api.com; a free key works).")
     sports = [x for x in (a.sports or (FREE_SPORTS if a.free else SPORTS)).split(",") if x]
     kinds = a.markets or ("h2h" if a.free else "h2h,spreads,totals")
     print(f"This scan uses up to {len(sports) * len(kinds.split(','))} credits.")
