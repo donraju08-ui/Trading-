@@ -1,6 +1,9 @@
+import os
+import tempfile
 import unittest
 from datetime import datetime, timezone
 
+import arblog
 import dabble
 from arb import find, plan
 
@@ -99,6 +102,21 @@ class T(unittest.TestCase):
         e = self.feed("h2h", [("Perth Wildcats", 1.5), ("Sydney Kings", 2.5)])
         f = self.fixture([], name="Sydney Kings @ Cairns Taipans")
         self.assertEqual(dabble.merge([e], [f], NOW), 0)
+
+    def test_log(self):
+        hits, _ = find([event("h2h", [("A", 2.2), ("B", 1.7)], [("A", 1.7), ("B", 2.2)])], 100, now=NOW)
+        moved, _ = find([event("h2h", [("A", 2.3), ("B", 1.7)], [("A", 1.7), ("B", 2.2)])], 100, now=NOW)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "log.csv")
+            self.assertIn("found in 2026-01: 0", arblog.summary("2026-01", path))
+            self.assertEqual(arblog.add(hits, NOW, timezone.utc, path), 1)
+            self.assertEqual(arblog.add(moved, NOW, timezone.utc, path), 0)  # same bets, new price
+            self.assertIn("Not checked: 1, $10.00", arblog.summary("2026-01", path))
+            arblog.mark(1, "yes", path)
+            self.assertIn("Checked, real: 1, $10.00", arblog.summary("2026-01", path))
+            self.assertIn("found in 2026-02: 0", arblog.summary("2026-02", path))
+            with self.assertRaises(ValueError):
+                arblog.mark(9, "yes", path)
 
 
 unittest.main()
