@@ -61,6 +61,24 @@ def plan(odds, total=None, first=None, step=1.0):
             "spent": round(spent, 2), "profits": profits, "worst": min(profits)}
 
 
+def least(odds, cap, goal=1.0, step=1.0):
+    """Smallest stakes that profit by more than `goal` whichever side wins, or None within `cap`."""
+    for n in range(len(odds), int(cap / step + 1e-9) + 1):
+        total = n * step
+        stakes = []
+        for o in odds:
+            k = max(1, int((total + goal) / o / step))
+            while k * step * o - total < goal + 0.01 - 1e-9:  # a full cent over the goal
+                k += 1
+            stakes.append(k)
+        if sum(stakes) <= n:
+            stakes = [round(k * step, 2) for k in stakes]
+            spent = round(sum(stakes), 2)
+            return {"stakes": stakes, "spent": spent,
+                    "profits": [round(x * o - spent, 2) for x, o in zip(stakes, odds)]}
+    return None
+
+
 def markets(event, now, max_age):
     """Yield {book: {outcome: price}} for each identical market two or more books offer."""
     found, ages = {}, {}
@@ -160,6 +178,17 @@ def show(p, legs):
     print(f"Return on money in: {p['worst'] / p['spent'] * 100:+.2f}%")
 
 
+def show_least(legs, cap, goal, step):
+    print(f"\nLEAST MONEY to make over ${goal:.2f} whichever side wins:")
+    small = least([leg[2] for leg in legs], cap, goal, step)
+    if not small:
+        print(f"  Not possible within ${cap:.2f} at these odds")
+        return
+    for (book, label, odds), stake, profit in zip(legs, small["stakes"], small["profits"]):
+        print(f"  {book}, {label}: bet ${stake:.2f}, profit ${profit:.2f} if it wins")
+    print(f"  Total to bet: ${small['spent']:.2f}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -185,6 +214,7 @@ def main():
     mk.add_argument("--fake", type=int, metavar="N", help="the prices or rules did not match")
     for x in (c, s):
         x.add_argument("--step", type=float, default=1, help="round stakes to this many dollars")
+        x.add_argument("--goal", type=float, default=1, help="profit to beat when working out the least money needed")
     a = ap.parse_args()
 
     if a.cmd == "calc":
@@ -193,7 +223,10 @@ def main():
         except ValueError as e:
             sys.exit(f"Error: {e}")
         print("ARB: profit whichever side wins" if p["worst"] > 0 else "NO ARB: do not bet, at least one result does not profit")
-        show(p, [(f"Bet {i}", f"outcome {i}", o) for i, o in enumerate(a.odds, 1)])
+        legs = [(f"Bet {i}", f"outcome {i}", o) for i, o in enumerate(a.odds, 1)]
+        show(p, legs)
+        if a.first is None:
+            show_least(legs, a.total, a.goal, a.step)
         return
 
     if a.cmd == "log":
@@ -238,6 +271,7 @@ def main():
         print(f"MATCH: {e['home_team']} vs {e['away_team']}")
         print(f"Starts {when(e['commence_time']).astimezone(ZoneInfo(a.tz)):%A, %d %b %Y at %I:%M %p %Z}")
         show(h["plan"], h["legs"])
+        show_least(h["legs"], a.total, a.goal, a.step)
         for rule in h["rules"]:
             print(f"Dabble market: {rule}")
         print("Overtime and tie rules must be the same in both apps, or both bets can lose.")

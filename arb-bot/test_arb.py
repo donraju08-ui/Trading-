@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 import arblog
 import dabble
-from arb import find, plan
+from arb import find, least, plan
 
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
@@ -34,6 +34,21 @@ class T(unittest.TestCase):
     def test_no_arb_and_budget(self):
         self.assertLess(plan([1.9, 1.9], total=100)["worst"], 0)
         self.assertLessEqual(plan([3.3, 3.4, 3.1], total=100)["spent"], 100)
+
+    def test_least_matches_brute_force(self):
+        for odds in ((2.04, 2.0), (2.1, 2.0), (2.2, 2.0), (1.64, 2.75), (2.03, 2.0), (1.9, 1.9)):
+            totals = [x + y for x in range(1, 200) for y in range(1, 201 - x)
+                      if min(round(x * odds[0] - x - y, 2), round(y * odds[1] - x - y, 2)) > 1]
+            got = least(odds, 200)
+            self.assertEqual(got and got["spent"], min(totals, default=None))
+            if got:
+                self.assertGreater(min(got["profits"]), 1)
+
+    def test_least_three_way_and_cents(self):
+        self.assertGreater(min(least((3.3, 3.4, 3.6), 200)["profits"]), 1)
+        cents = least((2.1, 2.0), 200, step=0.01)
+        self.assertLess(cents["spent"], 64)
+        self.assertGreater(min(cents["profits"]), 1)
 
     def test_bad_input(self):
         for odds, kw in (([2], {"total": 9}), ([1, 2], {"total": 9}), ([2, 2], {"total": 0})):
