@@ -3,8 +3,11 @@
 
   arb.py calc 2.10 2.05 --total 200     work out stakes for odds you typed in
   arb.py calc 2.10 2.05 --first 50      first bet is fixed at $50, match the rest
-  arb.py scan --free --total 200        free key: Sportsbet, TAB, Ladbrokes and others
   arb.py scan --total 200               compare live odds (needs ODDS_API_KEY)
+  arb.py scan --free --total 200        same apps, low credit: 3 sports, head to head only
+
+Dabble prices come from Dabble itself, Sportsbet and bet365 from The Odds API.
+bet365 only appears if the API plan includes it.
 """
 import argparse
 import itertools
@@ -17,14 +20,12 @@ import urllib.request
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
+import dabble
+
 API = "https://api.the-odds-api.com/v4/sports"
 BOOKS = {"dabble_au": "Dabble", "sportsbet": "Sportsbet", "bet365_au": "bet365"}
-# Books not known to be paid-only on the feed, for use with a free key.
-FREE_BOOKS = {"sportsbet": "Sportsbet", "tab": "TAB", "ladbrokes_au": "Ladbrokes",
-              "betr_au": "Betr", "tabtouch": "TABtouch", "unibet": "Unibet"}
 FREE_SPORTS = "basketball_nbl,cricket_big_bash,basketball_nba"
-SPORTS = ("upcoming,aussierules_afl,rugbyleague_nrl,basketball_nba,basketball_nbl,"
-          "cricket_big_bash,soccer_australia_aleague,soccer_epl,americanfootball_nfl")
+SPORTS = ",".join(dabble.COMPETITIONS)
 
 
 def plan(odds, total=None, first=None, step=1.0):
@@ -62,7 +63,7 @@ def markets(event, now, max_age):
     """Yield {book: {outcome: price}} for each identical market two or more books offer."""
     found, ages = {}, {}
     for book in event.get("bookmakers", []):
-        if book["key"] not in BOOKS:
+        if app(book["key"]) not in BOOKS:
             continue
         for m in book["markets"]:
             updated = m.get("last_update") or book.get("last_update")
@@ -84,8 +85,18 @@ def markets(event, now, max_age):
         for book, prices in by_book.items():
             groups.setdefault(frozenset(prices), {})[book] = prices
         for outcomes, group in groups.items():
-            if len(group) >= 2 and len(outcomes) >= 2:
-                yield kind, group, ages[kind, line]
+            if len(outcomes) < 2:
+                continue
+            # Dabble may list one market twice under different rules: never mix the copies.
+            copies = [b for b in group if "#" in b]
+            others = {b: p for b, p in group.items() if "#" not in b}
+            for own in [{c: group[c]} for c in copies] or [{}]:
+                if len(own) + len(others) >= 2:
+                    yield kind, {**own, **others}, ages[kind, line]
+
+
+def app(key):
+    return key.split("#")[0]
 
 
 def when(text):
@@ -101,10 +112,11 @@ def find(events, total, step=1.0, min_profit=0.01, max_age=10, now=None):
         seen.add(e["id"])
         for kind, by_book, age in markets(e, now, max_age):
             compared += 1
-            legs = []
+            legs, rules = [], []
             for label in next(iter(by_book.values())):
                 book = max(by_book, key=lambda k: by_book[k][label])
-                legs.append((BOOKS[book], label, by_book[book][label]))
+                legs.append((BOOKS[app(book)], label, by_book[book][label]))
+                rules += [b["rule"] for b in e["bookmakers"] if b["key"] == book and b.get("rule")]
             if len({leg[0] for leg in legs}) < 2:
                 continue
             try:
@@ -112,12 +124,13 @@ def find(events, total, step=1.0, min_profit=0.01, max_age=10, now=None):
             except ValueError:
                 continue
             if p["worst"] >= min_profit:
-                hits.append({"event": e, "kind": kind, "legs": legs, "plan": p, "age": age})
+                hits.append({"event": e, "kind": kind, "legs": legs, "plan": p, "age": age,
+                             "rules": list(dict.fromkeys(rules))})
     return sorted(hits, key=lambda h: -h["plan"]["worst"]), compared
 
 
 def fetch(sport, key, kinds="h2h,spreads,totals"):
-    q = urllib.parse.urlencode({"apiKey": key, "bookmakers": ",".join(BOOKS),
+    q = urllib.parse.urlencode({"apiKey": key, "bookmakers": "sportsbet,bet365_au",
                                 "markets": kinds, "oddsFormat": "decimal"})
     try:
         with urllib.request.urlopen(f"{API}/{sport}/odds/?{q}", timeout=20) as r:
@@ -137,8 +150,11 @@ def show(p, legs):
         price = f"{odds:.3f}".rstrip("0")
         price += "0" * max(0, 2 - len(price.split(".")[1]))
         print(f"\nBET {i}: {book}\n  {label}\n  @ {price}\n  Bet ${stake:.2f}")
+        result = p["profits"][i - 1]
+        print(f"  If this wins: get back ${stake * odds:.2f}, {'profit' if result >= 0 else 'LOSS'} ${abs(result):.2f}")
     word = "Profit" if p["worst"] > 0 else "Worst result"
-    print(f"\n{word}: ${p['worst']:.2f} minimum ({' / '.join(f'${x:.2f}' for x in p['stakes'])} on ${p['spent']:.2f})")
+    print(f"\nTotal to bet: ${p['spent']:.2f}")
+    print(f"{word}: ${p['worst']:.2f} minimum ({' / '.join(f'${x:.2f}' for x in p['stakes'])} on ${p['spent']:.2f})")
     print(f"Return on money in: {p['worst'] / p['spent'] * 100:+.2f}%")
 
 
@@ -154,7 +170,7 @@ def main():
     s.add_argument("--total", type=float, default=100)
     s.add_argument("--sports", help="comma-separated sport keys")
     s.add_argument("--markets", help="h2h,spreads,totals; each costs 1 credit per sport")
-    s.add_argument("--free", action="store_true", help="free-key mode: other AU books, head to head only, 3 sports")
+    s.add_argument("--free", action="store_true", help="low-credit mode: head to head only, 3 sports")
     s.add_argument("--min-profit", type=float, default=0.01)
     s.add_argument("--max-age", type=float, default=10, help="ignore odds older than this many minutes")
     s.add_argument("--tz", default="Australia/Sydney", help="time zone for start times")
@@ -173,24 +189,29 @@ def main():
 
     key = os.environ.get("ODDS_API_KEY")
     if not key:
-        sys.exit("Set ODDS_API_KEY first (the-odds-api.com; a free key works with --free; Dabble and bet365 need a paid plan).")
-    if a.free:
-        BOOKS.clear()
-        BOOKS.update(FREE_BOOKS)
+        sys.exit("Set ODDS_API_KEY first (the-odds-api.com; bet365 may need a paid plan).")
     sports = [x for x in (a.sports or (FREE_SPORTS if a.free else SPORTS)).split(",") if x]
     kinds = a.markets or ("h2h" if a.free else "h2h,spreads,totals")
     print(f"This scan uses up to {len(sports) * len(kinds.split(','))} credits.")
-    events, left, ok = [], None, 0
+    events, left, ok, seen = [], None, 0, set()
     for sport in sports:
         try:
             got, left = fetch(sport, key, kinds)
             events += got
             ok += 1
+            for e in got:
+                seen.update(b["key"] for b in e["bookmakers"])
+            if dabble.merge(got, dabble.fetch(sport), datetime.now(timezone.utc)):
+                seen.add("dabble_au")
         except RuntimeError as e:
             print(f"! {sport}: {e}", file=sys.stderr)
     if not ok:
         sys.exit("No odds could be loaded, so nothing was compared.")
     hits, compared = find(events, a.total, a.step, a.min_profit, a.max_age)
+    print("Apps with odds: " + (", ".join(n for k, n in BOOKS.items() if k in seen) or "none"))
+    missing = [n for k, n in BOOKS.items() if k not in seen]
+    if missing:
+        print("NOT CHECKED, no odds returned: " + ", ".join(missing))
     print(f"Compared {compared} matching markets. {len(hits)} arb(s). API credits left: {left}")
     for h in hits:
         e = h["event"]
@@ -198,6 +219,9 @@ def main():
         print(f"MATCH: {e['home_team']} vs {e['away_team']}")
         print(f"Starts {when(e['commence_time']).astimezone(ZoneInfo(a.tz)):%A, %d %b %Y at %I:%M %p %Z}")
         show(h["plan"], h["legs"])
+        for rule in h["rules"]:
+            print(f"Dabble market: {rule}")
+        print("Overtime and tie rules must be the same in both apps, or both bets can lose.")
         print(f"Status: odds up to {h['age']:.0f} min old, check both apps before betting")
     if hits:
         print("\nCheck both live prices, the line and the rules in the apps before placing either bet.")
