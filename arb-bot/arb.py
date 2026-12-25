@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Arbitrage finder and stake calculator for Dabble vs Sportsbet. Never places bets.
+"""Arbitrage finder and stake calculator for Dabble, Sportsbet and bet365. Never places bets.
 
   arb.py calc 2.10 2.05 --total 200     work out stakes for odds you typed in
   arb.py calc 2.10 2.05 --first 50      first bet is fixed at $50, match the rest
@@ -14,9 +14,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 API = "https://api.the-odds-api.com/v4/sports"
-BOOKS = {"dabble_au": "Dabble", "sportsbet": "Sportsbet"}
+BOOKS = {"dabble_au": "Dabble", "sportsbet": "Sportsbet", "bet365_au": "bet365"}
 SPORTS = ("upcoming,aussierules_afl,rugbyleague_nrl,basketball_nba,basketball_nbl,"
           "cricket_big_bash,soccer_australia_aleague,soccer_epl,americanfootball_nfl")
 
@@ -53,14 +54,15 @@ def plan(odds, total=None, first=None, step=1.0):
 
 
 def markets(event, now, max_age):
-    """Yield {book: {outcome: price}} for each identical market both books offer."""
-    found = {}
+    """Yield {book: {outcome: price}} for each identical market two or more books offer."""
+    found, ages = {}, {}
     for book in event.get("bookmakers", []):
         if book["key"] not in BOOKS:
             continue
         for m in book["markets"]:
             updated = m.get("last_update") or book.get("last_update")
-            if not updated or (now - when(updated)).total_seconds() > max_age * 60:
+            age = (now - when(updated)).total_seconds() / 60 if updated else None
+            if age is None or age > max_age:
                 continue
             for o in m["outcomes"]:
                 point = o.get("point")
@@ -70,12 +72,15 @@ def markets(event, now, max_age):
                 label = o["name"] if point is None else (
                     f"{o['name']} {point:+g}" if m["key"] == "spreads" else f"{o['name']} {point:g}")
                 found.setdefault((m["key"], line), {}).setdefault(book["key"], {})[label] = o["price"]
-    for (kind, _), by_book in found.items():
+                ages[m["key"], line] = max(age, ages.get((m["key"], line), 0))
+    for (kind, line), by_book in found.items():
         # Different outcome sets mean different rules (e.g. draw offered at one book only).
-        if len(by_book) == 2:
-            a, b = by_book.values()
-            if set(a) == set(b) and len(a) >= 2:
-                yield kind, by_book
+        groups = {}
+        for book, prices in by_book.items():
+            groups.setdefault(frozenset(prices), {})[book] = prices
+        for outcomes, group in groups.items():
+            if len(group) >= 2 and len(outcomes) >= 2:
+                yield kind, group, ages[kind, line]
 
 
 def when(text):
@@ -89,7 +94,7 @@ def find(events, total, step=1.0, min_profit=0.01, max_age=10, now=None):
         if e["id"] in seen or when(e["commence_time"]) <= now:
             continue  # duplicates and matches already under way
         seen.add(e["id"])
-        for kind, by_book in markets(e, now, max_age):
+        for kind, by_book, age in markets(e, now, max_age):
             compared += 1
             legs = []
             for label in next(iter(by_book.values())):
@@ -102,7 +107,7 @@ def find(events, total, step=1.0, min_profit=0.01, max_age=10, now=None):
             except ValueError:
                 continue
             if p["worst"] >= min_profit:
-                hits.append({"event": e, "kind": kind, "legs": legs, "plan": p})
+                hits.append({"event": e, "kind": kind, "legs": legs, "plan": p, "age": age})
     return sorted(hits, key=lambda h: -h["plan"]["worst"]), compared
 
 
@@ -119,11 +124,17 @@ def fetch(sport, key):
         raise RuntimeError(f"cannot connect: {getattr(e, 'reason', e)}") from None
 
 
+KINDS = {"h2h": "Head to Head", "spreads": "Line / Handicap", "totals": "Total Points"}
+
+
 def show(p, legs):
-    for (book, label, odds), stake, profit in zip(legs, p["stakes"], p["profits"]):
-        print(f"  {book:<10} ${stake:>8.2f} on {label} @ {odds:.2f}   if it wins: {profit:+.2f}")
-    print(f"  Total in ${p['spent']:.2f}, worst result {p['worst']:+.2f} "
-          f"(arb margin {p['margin']:+.2f}%)")
+    for i, ((book, label, odds), stake) in enumerate(zip(legs, p["stakes"]), 1):
+        price = f"{odds:.3f}".rstrip("0")
+        price += "0" * max(0, 2 - len(price.split(".")[1]))
+        print(f"\nBET {i}: {book}\n  {label}\n  @ {price}\n  Bet ${stake:.2f}")
+    word = "Profit" if p["worst"] > 0 else "Worst result"
+    print(f"\n{word}: ${p['worst']:.2f} minimum ({' / '.join(f'${x:.2f}' for x in p['stakes'])} on ${p['spent']:.2f})")
+    print(f"Return on money in: {p['worst'] / p['spent'] * 100:+.2f}%")
 
 
 def main():
@@ -139,6 +150,7 @@ def main():
     s.add_argument("--sports", default=SPORTS)
     s.add_argument("--min-profit", type=float, default=0.01)
     s.add_argument("--max-age", type=float, default=10, help="ignore odds older than this many minutes")
+    s.add_argument("--tz", default="Australia/Sydney", help="time zone for start times")
     for x in (c, s):
         x.add_argument("--step", type=float, default=1, help="round stakes to this many dollars")
     a = ap.parse_args()
@@ -169,8 +181,11 @@ def main():
     print(f"Compared {compared} matching markets. {len(hits)} arb(s). API credits left: {left}")
     for h in hits:
         e = h["event"]
-        print(f"\n{e['home_team']} v {e['away_team']} | {h['kind']} | starts {when(e['commence_time']).astimezone():%a %d %b %H:%M %Z}")
+        print(f"\n{'=' * 40}\n{' x '.join(dict.fromkeys(leg[0] for leg in h['legs']))} | {KINDS[h['kind']]}")
+        print(f"MATCH: {e['home_team']} vs {e['away_team']}")
+        print(f"Starts {when(e['commence_time']).astimezone(ZoneInfo(a.tz)):%A, %d %b %Y at %I:%M %p %Z}")
         show(h["plan"], h["legs"])
+        print(f"Status: odds up to {h['age']:.0f} min old, check both apps before betting")
     if hits:
         print("\nCheck both live prices, the line and the rules in the apps before placing either bet.")
 

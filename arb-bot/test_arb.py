@@ -22,6 +22,10 @@ class T(unittest.TestCase):
         p = plan([2.1, 2.05], first=50)
         self.assertEqual((p["stakes"], p["profits"]), ([50, 51], [4, 3.55]))
 
+    def test_screenshot_example(self):
+        p = plan([2.38, 1.909], total=200, step=0.01)
+        self.assertEqual((p["stakes"], p["worst"]), ([89.02, 110.98], 11.86))
+
     def test_no_arb_and_budget(self):
         self.assertLess(plan([1.9, 1.9], total=100)["worst"], 0)
         self.assertLessEqual(plan([3.3, 3.4, 3.1], total=100)["spent"], 100)
@@ -35,6 +39,14 @@ class T(unittest.TestCase):
         hits, n = find([event("h2h", [("A", 2.2), ("B", 1.7)], [("A", 1.7), ("B", 2.2)])], 100, now=NOW)
         self.assertEqual((n, hits[0]["plan"]["worst"]), (1, 10))
         self.assertEqual([l[0] for l in hits[0]["legs"]], ["Dabble", "Sportsbet"])
+
+    def test_three_books_picks_best_two(self):
+        e = event("h2h", [("A", 1.9), ("B", 1.8)], [("A", 2.2), ("B", 1.7)])
+        e["bookmakers"].append({"key": "bet365_au", "markets": [{"key": "h2h",
+            "last_update": "2025-12-31T23:59:00Z",
+            "outcomes": [{"name": "A", "price": 1.7}, {"name": "B", "price": 2.2}]}]})
+        hits, _ = find([e], 100, now=NOW)
+        self.assertEqual([l[0] for l in hits[0]["legs"]], ["Sportsbet", "bet365"])
 
     def test_spread_lines(self):
         same = event("spreads", [("A", 2.2, -3.5), ("B", 1.7, 3.5)], [("A", 1.7, -3.5), ("B", 2.2, 3.5)])
