@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Arbitrage finder and stake calculator for Dabble, Sportsbet and bet365. Never places bets.
+"""Arbitrage finder and stake calculator for Dabble and Sportsbet. Never places bets.
 
   arb.py calc 2.10 2.05 --total 200     work out stakes for odds you typed in
   arb.py calc 2.10 2.05 --first 50      first bet is fixed at $50, match the rest
   arb.py scan --total 200               compare live odds (needs ODDS_API_KEY)
   arb.py scan --free --total 200        same apps, low credit: 3 sports, head to head only
+  arb.py log                            this month's arbs and total profit
+  arb.py log --real 3                   mark arb 3 as real after checking both apps (or --fake 3)
 
-Dabble prices come from Dabble itself, Sportsbet and bet365 from The Odds API.
-bet365 only appears if the API plan includes it.
+Dabble prices come from Dabble itself, Sportsbet prices from The Odds API.
 """
 import argparse
 import itertools
@@ -20,10 +21,11 @@ import urllib.request
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
+import arblog
 import dabble
 
 API = "https://api.the-odds-api.com/v4/sports"
-BOOKS = {"dabble_au": "Dabble", "sportsbet": "Sportsbet", "bet365_au": "bet365"}
+BOOKS = {"dabble_au": "Dabble", "sportsbet": "Sportsbet"}
 FREE_SPORTS = "basketball_nbl,cricket_big_bash,basketball_nba"
 SPORTS = ",".join(dabble.COMPETITIONS)
 
@@ -130,7 +132,7 @@ def find(events, total, step=1.0, min_profit=0.01, max_age=10, now=None):
 
 
 def fetch(sport, key, kinds="h2h,spreads,totals"):
-    q = urllib.parse.urlencode({"apiKey": key, "bookmakers": "sportsbet,bet365_au",
+    q = urllib.parse.urlencode({"apiKey": key, "bookmakers": "sportsbet",
                                 "markets": kinds, "oddsFormat": "decimal"})
     try:
         with urllib.request.urlopen(f"{API}/{sport}/odds/?{q}", timeout=20) as r:
@@ -174,6 +176,13 @@ def main():
     s.add_argument("--min-profit", type=float, default=0.01)
     s.add_argument("--max-age", type=float, default=10, help="ignore odds older than this many minutes")
     s.add_argument("--tz", default="Australia/Sydney", help="time zone for start times")
+    s.add_argument("--no-log", action="store_true", help="do not save arbs to the log")
+    lg = sub.add_parser("log")
+    lg.add_argument("--month", help="YYYY-MM, default this month")
+    lg.add_argument("--tz", default="Australia/Sydney")
+    mk = lg.add_mutually_exclusive_group()
+    mk.add_argument("--real", type=int, metavar="N", help="both apps matched the prices and rules")
+    mk.add_argument("--fake", type=int, metavar="N", help="the prices or rules did not match")
     for x in (c, s):
         x.add_argument("--step", type=float, default=1, help="round stakes to this many dollars")
     a = ap.parse_args()
@@ -187,9 +196,19 @@ def main():
         show(p, [(f"Bet {i}", f"outcome {i}", o) for i, o in enumerate(a.odds, 1)])
         return
 
+    if a.cmd == "log":
+        number = a.fake if a.real is None else a.real
+        if number is not None:
+            try:
+                arblog.mark(number, "no" if a.real is None else "yes")
+            except ValueError as e:
+                sys.exit(f"Error: {e}")
+        print(arblog.summary(a.month or f"{datetime.now(ZoneInfo(a.tz)):%Y-%m}"))
+        return
+
     key = os.environ.get("ODDS_API_KEY")
     if not key:
-        sys.exit("Set ODDS_API_KEY first (the-odds-api.com; bet365 may need a paid plan).")
+        sys.exit("Set ODDS_API_KEY first (the-odds-api.com; a free key works).")
     sports = [x for x in (a.sports or (FREE_SPORTS if a.free else SPORTS)).split(",") if x]
     kinds = a.markets or ("h2h" if a.free else "h2h,spreads,totals")
     print(f"This scan uses up to {len(sports) * len(kinds.split(','))} credits.")
@@ -223,6 +242,9 @@ def main():
             print(f"Dabble market: {rule}")
         print("Overtime and tie rules must be the same in both apps, or both bets can lose.")
         print(f"Status: odds up to {h['age']:.0f} min old, check both apps before betting")
+    if hits and not a.no_log:
+        added = arblog.add(hits, datetime.now(timezone.utc), ZoneInfo(a.tz))
+        print(f"\nSaved {added} new arb(s) to the log. See them with: arb.py log")
     if hits:
         print("\nCheck both live prices, the line and the rules in the apps before placing either bet.")
 
