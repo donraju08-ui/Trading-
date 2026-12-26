@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 
+import arb
 import arblog
 import dabble
 import props
@@ -84,6 +85,21 @@ class T(unittest.TestCase):
         self.assertEqual(checks_left(datetime(2026, 12, 31, 8, 51)), 12)
         self.assertEqual(checks_left(datetime(2026, 12, 27, 8, 51)), 8 + 4 * 12)  # from a Sunday
         self.assertEqual(checks_left(datetime(2026, 12, 31, 23, 0)), 1)
+
+    def test_watch_props_moves_on(self):
+        old = arb.prop_games, arb.credits_left, arb.check_props
+        tried = []
+        try:
+            arb.prop_games = lambda key, hours: [(0, "basketball_nba", g, g) for g in "abc"]
+            arb.credits_left = lambda key: 100
+            arb.check_props = lambda key, game, kinds, a: tried.append(game[2]) or (5 if game[2] == "b" else 0)
+            self.assertTrue(arb.watch_props("k", None, datetime(2026, 12, 26, 13, 51)))  # turn 6: game a
+            self.assertEqual(tried, ["a", "b"])
+            self.assertFalse(arb.watch_props("k", None, datetime(2026, 12, 26, 14, 51)))
+            arb.check_props = lambda *x: 0
+            self.assertFalse(arb.watch_props("k", None, datetime(2026, 12, 26, 13, 51)))
+        finally:
+            arb.prop_games, arb.credits_left, arb.check_props = old
 
     def test_watch_takes_turns(self):
         seen = {x for h in range(8, 20) for x in pick_sports(list("abcde"), 1, h)}

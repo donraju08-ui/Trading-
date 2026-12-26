@@ -306,6 +306,7 @@ def check_props(key, game, kinds, a):
                                 datetime.now(timezone.utc), plan, when)
     print(f"Compared {compared} matching player bets. {len(hits)} arb(s). API credits left: {left}")
     report(hits, a)
+    return compared
 
 
 def watch_props(key, a, now):
@@ -317,12 +318,15 @@ def watch_props(key, a, now):
         return False
     left, turn = credits_left(key), now.hour // 2
     budget = min(left, max(1, left // checks_left(now)))
-    game = games[turn % len(games)]
-    kinds = pick_sports(list(props.STATS[game[1]]), budget, turn // len(games))
-    if not kinds:
-        return False
-    check_props(key, game, kinds, a)
-    return True
+    # A game with no player bets posted yet costs nothing, so try the next one.
+    for i in range(len(games)):
+        game = games[(turn + i) % len(games)]
+        kinds = pick_sports(list(props.STATS[game[1]]), budget, turn // len(games))
+        if kinds and check_props(key, game, kinds, a):
+            return True
+        if credits_left(key) < left:
+            return True  # paid for prices but nothing lined up: stop here
+    return False
 
 
 def main():
