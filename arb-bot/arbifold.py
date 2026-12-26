@@ -46,9 +46,9 @@ def apps():
     return {b["key"]: b["title"] for b in get("bookmakers") if b["region"] == "au"}
 
 
-def fetch(sport):
+def fetch(sport, apps):
     markets = ",".join(k + end for k in SPORTS[sport] for end in ("", "_ou"))
-    return get(f"sports/{sport}/odds", markets=markets)
+    return get(f"sports/{sport}/odds", markets=markets, bookmakers=",".join(apps))
 
 
 def find(events, stats, titles, total, step, max_age, now, plan, when):

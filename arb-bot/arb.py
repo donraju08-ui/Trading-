@@ -35,6 +35,7 @@ BOOKS = {"dabble_au": "Dabble", "sportsbet": "Sportsbet", "bet365_au": "bet365",
          "ladbrokes_au": "Ladbrokes", "neds": "Neds", "pointsbetau": "PointsBet", "unibet": "Unibet",
          "betright": "Bet Right", "tabtouch": "TABtouch", "betr_au": "Betr",
          "picklebet_au": "Picklebet", "playup": "PlayUp", "boombet": "BoomBet", "swiftbet": "SwiftBet"}
+MY_APPS = "Sportsbet,Dabble,bet365"
 SPORTS = "basketball_nba,americanfootball_nfl"
 
 
@@ -324,11 +325,16 @@ def check_props(key, game, kinds, a):
     return compared, int(float(left))
 
 
+def wanted(title, apps):
+    return apps == "all" or title.lower() in [x.strip().lower() for x in apps.split(",")]
+
+
 def check_players(sports, a):
     """Player bets in every game of a sport, across all Australian apps including bet365."""
-    titles, hits = arbifold.apps(), []
+    titles, hits = {k: t for k, t in arbifold.apps().items() if wanted(t, a.apps)}, []
+    print("Apps: " + ", ".join(titles.values()))
     for sport in sports:
-        events = arbifold.fetch(sport)
+        events = arbifold.fetch(sport, titles)
         found, compared = arbifold.find(events, arbifold.SPORTS[sport], titles, a.total, a.step, 15,
                                         datetime.now(timezone.utc), plan, when)
         print(f"{sport.upper()} player bets: compared {compared}, {len(found)} arb(s) of any size")
@@ -405,6 +411,7 @@ def main():
     mk.add_argument("--real", type=int, metavar="N", help="both apps matched the prices and rules")
     mk.add_argument("--fake", type=int, metavar="N", help="the prices or rules did not match")
     for x in (s, w, pr, pl):
+        x.add_argument("--apps", default=MY_APPS, help='apps to compare, or "all"')
         x.add_argument("--min-percent", type=float, default=3, help="ignore arbs that return less than this")
     for x in (c, s, w, pr, pl):
         x.add_argument("--step", type=float, default=1, help="round stakes to this many dollars")
@@ -433,6 +440,8 @@ def main():
         print(arblog.summary(a.month or f"{datetime.now(ZoneInfo(a.tz)):%Y-%m}"))
         return
 
+    for k in [k for k, title in BOOKS.items() if not wanted(title, a.apps)]:
+        del BOOKS[k]
     if a.cmd == "players":
         try:
             check_players(a.sports.split(","), a)

@@ -34,6 +34,11 @@ class T(unittest.TestCase):
         p = plan([2.38, 1.909], total=200, step=0.01)
         self.assertEqual((p["stakes"], p["worst"]), ([89.02, 110.98], 11.86))
 
+    def test_my_apps(self):
+        mine = [t for t in arb.BOOKS.values() if arb.wanted(t, arb.MY_APPS)]
+        self.assertEqual(sorted(mine), ["Dabble", "Sportsbet", "bet365"])
+        self.assertTrue(arb.wanted("TAB", "all"))
+
     def test_min_percent(self):
         hits = [{"plan": plan(o, total=200)} for o in ((1.95, 2.2), (2.63, 1.83), (2.1, 2.1))]
         self.assertEqual([h["plan"]["worst"] for h in arb.big_enough(hits, 5)], [15.66, 10])
