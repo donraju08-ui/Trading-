@@ -5,6 +5,7 @@ Overs and unders come as separate markets, the unders with an "_ou" ending.
 """
 import gzip
 import json
+import statistics
 import time
 import urllib.error
 import urllib.parse
@@ -18,6 +19,7 @@ SPORTS = {
     "nba": {"player_points": "Points", "player_rebounds": "Rebounds", "player_assists": "Assists",
             "player_made_threes": "Threes Made", "player_points_rebounds_assists": "Pts + Reb + Ast"},
 }
+ODD = 1.2  # a price this many times the other apps' usual one is probably old or for another line
 COST = 10  # credits one sport usually takes
 
 
@@ -46,14 +48,14 @@ def apps():
     return {b["key"]: b["title"] for b in get("bookmakers") if b["region"] == "au"}
 
 
-def fetch(sport, apps):
+def fetch(sport):
     markets = ",".join(k + end for k in SPORTS[sport] for end in ("", "_ou"))
-    return get(f"sports/{sport}/odds", markets=markets, bookmakers=",".join(apps))
+    return get(f"sports/{sport}/odds", markets=markets)
 
 
 def find(events, stats, titles, total, step, max_age, now, plan, when):
-    """Best over in one app against best under in another; returns (hits, bets compared)."""
-    hits, compared = [], 0
+    """Best over in one app against best under in another; returns (hits, bets compared, odd prices left out)."""
+    hits, compared, odd = [], 0, 0
     for e in events:
         if when(e["commence_time"]) <= now:
             continue
@@ -66,6 +68,10 @@ def find(events, stats, titles, total, step, max_age, now, plan, when):
                 if kind not in stats or o["name"] not in ("Over", "Under") or not o.get("player"):
                     continue
                 for p in o["prices"]:
+                    others = [x["price"] for x in o["prices"] if x["bookmaker"] != p["bookmaker"]]
+                    if p["bookmaker"] in titles and len(others) > 2 and p["price"] > ODD * statistics.median(others):
+                        odd += p["price"] < 4  # long shots differ a lot anyway, so do not report them
+                        continue
                     age = (now - when(p["read_at"])).total_seconds() / 60
                     if p["bookmaker"] in titles and age <= max_age:
                         offers.setdefault((kind, o["player"], o["line"]), {}).setdefault(
@@ -86,4 +92,4 @@ def find(events, stats, titles, total, step, max_age, now, plan, when):
             if p["worst"] > 0:
                 hits.append({"event": event, "kind": f"Player {stats[kind]}", "legs": legs, "plan": p,
                              "age": max(a[2], b[2]), "rules": []})
-    return sorted(hits, key=lambda h: -h["plan"]["worst"] / h["plan"]["spent"]), compared
+    return sorted(hits, key=lambda h: -h["plan"]["worst"] / h["plan"]["spent"]), compared, odd

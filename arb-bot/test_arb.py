@@ -145,12 +145,14 @@ class T(unittest.TestCase):
                 {"key": "player_sacks", "outcomes": [over]}, {"key": "player_sacks_ou", "outcomes": [under]}]}
             return arbifold.find([e], {"player_sacks": "Sacks"}, {"sportsbet": "Sportsbet", "bet365": "bet365"},
                                  200, 1, 15, NOW, plan, when)
-        hits, n = run(out("Over", ("sportsbet", 2.63), ("stake", 9)), out("Under", ("bet365", 1.83), ("stake", 9)))
+        hits, n, _ = run(out("Over", ("sportsbet", 2.63), ("stake", 9)), out("Under", ("bet365", 1.83), ("stake", 9)))
         self.assertEqual((n, hits[0]["plan"]["stakes"]), (1, [82, 118]))  # overseas apps left out
         self.assertEqual([l[0] for l in hits[0]["legs"]], ["Sportsbet", "bet365"])
-        self.assertEqual(run(out("Over", ("bet365", 2.63)), out("Under", ("bet365", 1.83))), ([], 0))
+        self.assertEqual(run(out("Over", ("bet365", 2.63)), out("Under", ("bet365", 1.83))), ([], 0, 0))
         old = out("Under", ("bet365", 1.83), read="2025-12-31T22:00:00Z")
-        self.assertEqual(run(out("Over", ("sportsbet", 2.63)), old), ([], 0))
+        self.assertEqual(run(out("Over", ("sportsbet", 2.63)), old), ([], 0, 0))
+        under = out("Under", ("sportsbet", 2.25), ("a", 1.62), ("b", 1.63), ("c", 1.58))  # really Under 3.5
+        self.assertEqual(run(out("Over", ("bet365", 2.4)), under), ([], 0, 1))
 
     def test_watch_takes_turns(self):
         seen = {x for h in range(8, 20) for x in pick_sports(list("abcde"), 1, h)}
