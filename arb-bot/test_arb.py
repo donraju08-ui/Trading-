@@ -65,7 +65,7 @@ class T(unittest.TestCase):
                           "isSingleAllowed": single}],
              "selections": [{"id": i, "name": n} for i, (n, _) in enumerate(dab)],
              "prices": [{"selectionId": i, "marketId": 1, "price": p} for i, (_, p) in enumerate(dab)]}
-        return props.find(e, d, {"player_sacks": "Sacks"}, 200, 1, 0.01, 10, NOW, plan, when)
+        return props.find(e, d, {"player_sacks": "Sacks"}, arb.BOOKS, 200, 1, 0.01, 10, NOW, plan, when)
 
     def test_props(self):
         hits, n = self.props([("Tim Settle", "Over", 0.5, 2.63)], [("Tim Settle Jr. Under 0.5 Sacks", 1.83),
@@ -91,18 +91,34 @@ class T(unittest.TestCase):
         self.assertEqual(checks_left(datetime(2026, 12, 27, 8, 51)), 8 + 4 * 12)  # from a Sunday
         self.assertEqual(checks_left(datetime(2026, 12, 31, 23, 0)), 1)
 
+    def test_props_across_all_apps(self):
+        def book(key, over, under):
+            return {"key": key, "markets": [{"key": "player_points", "last_update": "2025-12-31T23:59:00Z",
+                "outcomes": [{"description": "Al Bo", "name": n, "point": 9.5, "price": p}
+                             for n, p in (("Over", over), ("Under", under))]}]}
+        e = {"id": "1", "bookmakers": [book("tab", 2.2, 1.7), book("neds", 1.7, 2.1), book("unibet", 2.0, 2.0)]}
+        empty = {"markets": [], "selections": [], "prices": []}
+        hits, n = props.find(e, empty, {"player_points": "Points"}, arb.BOOKS, 200, 1, 0.01, 10, NOW, plan, when)
+        self.assertEqual((n, [l[0] for l in hits[0]["legs"]]), (1, ["TAB", "Neds"]))
+        e["bookmakers"] = [book("tab", 2.2, 2.2)]  # both sides in one app is not a cross-app arb
+        self.assertEqual(props.find(e, empty, {"player_points": "Points"}, arb.BOOKS, 200, 1, 0.01, 10,
+                                    NOW, plan, when), ([], 0))
+
     def test_watch_props_moves_on(self):
         old = arb.prop_games, arb.credits_left, arb.check_props
-        tried = []
+        tried, now = [], datetime(2026, 12, 26, 13, 51)
         try:
             arb.prop_games = lambda key, hours: [(0, "basketball_nba", g, g) for g in "abc"]
             arb.credits_left = lambda key: 100
-            arb.check_props = lambda key, game, kinds, a: tried.append(game[2]) or (5 if game[2] == "b" else 0)
-            self.assertTrue(arb.watch_props("k", None, datetime(2026, 12, 26, 13, 51)))  # turn 6: game a
-            self.assertEqual(tried, ["a", "b"])
-            self.assertFalse(arb.watch_props("k", None, datetime(2026, 12, 26, 14, 51)))
-            arb.check_props = lambda *x: 0
-            self.assertFalse(arb.watch_props("k", None, datetime(2026, 12, 26, 13, 51)))
+
+            def check(key, game, kinds, a):
+                tried.append((game[2], len(kinds)))
+                return (0, 100) if game[2] == "a" else (5, 98)
+            arb.check_props = check
+            self.assertTrue(arb.watch_props("k", None, now, 2))
+            self.assertEqual(tried, [("a", 2), ("b", 2)])
+            arb.check_props = lambda *x: (0, 100)
+            self.assertFalse(arb.watch_props("k", None, now, 2))
         finally:
             arb.prop_games, arb.credits_left, arb.check_props = old
 
@@ -122,9 +138,9 @@ class T(unittest.TestCase):
         self.assertEqual((n, hits[0]["plan"]["worst"]), (1, 10))
         self.assertEqual([l[0] for l in hits[0]["legs"]], ["Dabble", "Sportsbet"])
 
-    def test_other_books_ignored(self):
+    def test_unknown_books_ignored(self):
         e = event("h2h", [("A", 1.9), ("B", 1.8)], [("A", 2.2), ("B", 1.7)])
-        e["bookmakers"].append({"key": "bet365_au", "markets": [{"key": "h2h",
+        e["bookmakers"].append({"key": "betfair_ex_au", "markets": [{"key": "h2h",
             "last_update": "2025-12-31T23:59:00Z",
             "outcomes": [{"name": "A", "price": 1.7}, {"name": "B", "price": 2.2}]}]})
         self.assertEqual(find([e], 100, now=NOW), ([], 1))

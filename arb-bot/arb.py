@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Arbitrage finder and stake calculator for Dabble and Sportsbet. Never places bets.
+"""Arbitrage finder and stake calculator for Australian betting apps. Never places bets.
 
   arb.py calc 2.10 2.05 --total 200     work out stakes for odds you typed in
   arb.py calc 2.10 2.05 --first 50      first bet is fixed at $50, match the rest
   arb.py scan --total 200               compare live odds (needs ODDS_API_KEY)
-  arb.py scan --free --total 200        same apps, low credit: 3 sports, head to head only
+  arb.py scan --free --total 200        low credit: head to head only
   arb.py watch --total 200              hourly check: match winner only, spreads credits over the month
   arb.py props --match Vikings          player bets for one game; 1 credit per bet type
   arb.py log                            this month's arbs and total profit
   arb.py log --real 3                   mark arb 3 as real after checking both apps (or --fake 3)
 
-Dabble prices come from Dabble itself, Sportsbet prices from The Odds API.
+Checks NBA and NFL. Dabble prices come from Dabble itself, the other apps' prices from The Odds API.
+bet365 is compared whenever the API returns it.
 """
 import argparse
 import itertools
@@ -28,9 +29,11 @@ import dabble
 import props
 
 API = "https://api.the-odds-api.com/v4/sports"
-BOOKS = {"dabble_au": "Dabble", "sportsbet": "Sportsbet"}
-FREE_SPORTS = "basketball_nbl,cricket_big_bash,basketball_nba"
-SPORTS = ",".join(dabble.COMPETITIONS)
+BOOKS = {"dabble_au": "Dabble", "sportsbet": "Sportsbet", "bet365_au": "bet365", "tab": "TAB",
+         "ladbrokes_au": "Ladbrokes", "neds": "Neds", "pointsbetau": "PointsBet", "unibet": "Unibet",
+         "betright": "Bet Right", "tabtouch": "TABtouch", "betr_au": "Betr",
+         "picklebet_au": "Picklebet", "playup": "PlayUp", "boombet": "BoomBet", "swiftbet": "SwiftBet"}
+SPORTS = "basketball_nba,americanfootball_nfl"
 
 
 def plan(odds, total=None, first=None, step=1.0):
@@ -153,7 +156,7 @@ def find(events, total, step=1.0, min_profit=0.01, max_age=10, now=None):
 
 
 def fetch(sport, key, kinds="h2h,spreads,totals"):
-    q = urllib.parse.urlencode({"apiKey": key, "bookmakers": "sportsbet",
+    q = urllib.parse.urlencode({"apiKey": key, "regions": "au",
                                 "markets": kinds, "oddsFormat": "decimal"})
     try:
         with urllib.request.urlopen(f"{API}/{sport}/odds/?{q}", timeout=20) as r:
@@ -197,7 +200,7 @@ def pick_sports(playing, budget, hour):
 def sports_to_watch(key, tz, hours=24):
     now = datetime.now(timezone.utc)
     playing = []
-    for sport in dabble.COMPETITIONS:
+    for sport in SPORTS.split(","):
         try:
             fixtures = dabble.fetch(sport)
         except RuntimeError as e:
@@ -309,34 +312,35 @@ def check_props(key, game, kinds, a):
     _, sport, event, fixture = game
     print(f"Player bets: {event['away_team']} at {event['home_team']} ({', '.join(kinds)})")
     print(f"This check uses up to {len(kinds)} credits.")
-    data, left = get(f"{sport}/events/{event['id']}/odds", key, bookmakers="sportsbet",
+    data, left = get(f"{sport}/events/{event['id']}/odds", key, regions="au",
                      markets=",".join(kinds), oddsFormat="decimal")
     stats = {k: props.STATS[sport][k] for k in kinds}
-    hits, compared = props.find(data, props.fetch(fixture), stats, a.total, a.step, 0.01, 10,
+    hits, compared = props.find(data, props.fetch(fixture), stats, BOOKS, a.total, a.step, 0.01, 10,
                                 datetime.now(timezone.utc), plan, when)
     print(f"Compared {compared} matching player bets. {len(hits)} arb(s). API credits left: {left}")
     report(hits, a)
-    return compared
+    return compared, int(float(left))
 
 
-def watch_props(key, a, now):
-    """Every other hour, spend the check on one game's player bets. False when none are on."""
-    if now.hour % 2 == 0:
-        return False
-    games = prop_games(key, hours=24)
-    if not games:
-        return False
-    left, turn = credits_left(key), now.hour // 2
-    budget = min(left, max(1, left // checks_left(now)))
-    # A game with no player bets posted yet costs nothing, so try the next one.
+def watch_budget(key, now):
+    left = credits_left(key)
+    return min(left, max(1, left // checks_left(now)))
+
+
+def watch_props(key, a, now, budget):
+    """Check player bets game by game until this check's credits are used. False when none are on."""
+    games, turn, found = prop_games(key, hours=24), now.hour // 2, False
+    left = credits_left(key)
+    floor = left - budget
     for i in range(len(games)):
+        if left <= floor:
+            break
         game = games[(turn + i) % len(games)]
-        kinds = pick_sports(list(props.STATS[game[1]]), budget, turn // len(games))
-        if kinds and check_props(key, game, kinds, a):
-            return True
-        if credits_left(key) < left:
-            return True  # paid for prices but nothing lined up: stop here
-    return False
+        kinds = pick_sports(props.usual(game[1]), left - floor, turn)
+        # A game with no player bets posted yet costs nothing, so carry on to the next one.
+        compared, left = check_props(key, game, kinds, a)
+        found = found or compared > 0
+    return found
 
 
 def main():
@@ -351,7 +355,7 @@ def main():
     s.add_argument("--total", type=float, default=100)
     s.add_argument("--sports", help="comma-separated sport keys")
     s.add_argument("--markets", help="h2h,spreads,totals; each costs 1 credit per sport")
-    s.add_argument("--free", action="store_true", help="low-credit mode: head to head only, 3 sports")
+    s.add_argument("--free", action="store_true", help="low-credit mode: head to head only")
     s.add_argument("--min-profit", type=float, default=0.01)
     s.add_argument("--max-age", type=float, default=10, help="ignore odds older than this many minutes")
     s.add_argument("--tz", default="Australia/Sydney", help="time zone for start times")
@@ -408,13 +412,17 @@ def main():
             if a.cmd == "props":
                 games = prop_games(key, text=a.match)
                 if not games:
-                    sys.exit("No upcoming NFL, NBA or NBL game with that team name in both apps.")
-                kinds = [k for k in props.STATS[games[0][1]] if not a.markets or k in a.markets.split(",")]
+                    sys.exit("No upcoming NFL or NBA game with that team name on Dabble and the odds feed.")
+                kinds = [k for k in props.STATS[games[0][1]]
+                         if (k in a.markets.split(",") if a.markets else k not in props.ONE_SIDED)]
                 if not kinds:
                     sys.exit("Bet types for this sport: " + ", ".join(props.STATS[games[0][1]]))
                 check_props(key, games[0], kinds, a)
                 return
-            if watch_props(key, a, datetime.now(ZoneInfo(a.tz))):
+            now = datetime.now(ZoneInfo(a.tz))
+            budget = watch_budget(key, now)
+            plenty = budget >= 20  # enough to check match winners and player bets every hour
+            if (plenty or now.hour % 2) and watch_props(key, a, now, budget - 2 * plenty) and not plenty:
                 return
         except RuntimeError as e:
             sys.exit(f"Could not check: {e}")
@@ -427,7 +435,7 @@ def main():
         if not a.sports:
             print("Nothing to check this time.")
             return
-    sports = [x for x in (a.sports or (FREE_SPORTS if a.free else SPORTS)).split(",") if x]
+    sports = [x for x in (a.sports or SPORTS).split(",") if x]
     kinds = a.markets or ("h2h" if a.free else "h2h,spreads,totals")
     print(f"This scan uses up to {len(sports) * len(kinds.split(','))} credits.")
     events, left, ok, seen = [], None, 0, set()
@@ -448,7 +456,7 @@ def main():
     print("Apps with odds: " + (", ".join(n for k, n in BOOKS.items() if k in seen) or "none"))
     missing = [n for k, n in BOOKS.items() if k not in seen]
     if missing:
-        print("NOT CHECKED, no odds returned: " + ", ".join(missing))
+        print("No odds returned for: " + ", ".join(missing))
     print(f"Compared {compared} matching markets. {len(hits)} arb(s). API credits left: {left}")
     report(hits, a)
 
