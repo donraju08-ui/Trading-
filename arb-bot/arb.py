@@ -241,7 +241,17 @@ def show_least(legs, cap, goal, step):
     print(f"  Total to bet: ${small['spent']:.2f}")
 
 
+def big_enough(hits, percent):
+    """Keep arbs whose smallest profit is at least `percent` of the money put in."""
+    kept = [h for h in hits if h["plan"]["worst"] / h["plan"]["spent"] * 100 >= percent - 1e-9]
+    if len(kept) < len(hits):
+        best = max(h["plan"]["worst"] / h["plan"]["spent"] * 100 for h in hits if h not in kept)
+        print(f"Skipped {len(hits) - len(kept)} arb(s) under {percent:g}% (best {best:.2f}%).")
+    return kept
+
+
 def report(hits, a):
+    hits = big_enough(hits, a.min_percent)
     for h in hits:
         e = h["event"]
         print(f"\n{'=' * 40}\n{' x '.join(dict.fromkeys(leg[0] for leg in h['legs']))} | {KINDS.get(h['kind'], h['kind'])}")
@@ -360,6 +370,8 @@ def main():
     mk = lg.add_mutually_exclusive_group()
     mk.add_argument("--real", type=int, metavar="N", help="both apps matched the prices and rules")
     mk.add_argument("--fake", type=int, metavar="N", help="the prices or rules did not match")
+    for x in (s, w, pr):
+        x.add_argument("--min-percent", type=float, default=5, help="ignore arbs that return less than this")
     for x in (c, s, w, pr):
         x.add_argument("--step", type=float, default=1, help="round stakes to this many dollars")
         x.add_argument("--goal", type=float, default=1, help="profit to beat when working out the least money needed")

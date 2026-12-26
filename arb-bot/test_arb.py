@@ -33,6 +33,11 @@ class T(unittest.TestCase):
         p = plan([2.38, 1.909], total=200, step=0.01)
         self.assertEqual((p["stakes"], p["worst"]), ([89.02, 110.98], 11.86))
 
+    def test_min_percent(self):
+        hits = [{"plan": plan(o, total=200)} for o in ((1.95, 2.2), (2.63, 1.83), (2.1, 2.1))]
+        self.assertEqual([h["plan"]["worst"] for h in arb.big_enough(hits, 5)], [15.66, 10])
+        self.assertEqual(len(arb.big_enough(hits, 0)), 3)
+
     def test_no_arb_and_budget(self):
         self.assertLess(plan([1.9, 1.9], total=100)["worst"], 0)
         self.assertLessEqual(plan([3.3, 3.4, 3.1], total=100)["spent"], 100)
