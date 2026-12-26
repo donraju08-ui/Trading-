@@ -405,7 +405,7 @@ def main():
     mk.add_argument("--real", type=int, metavar="N", help="both apps matched the prices and rules")
     mk.add_argument("--fake", type=int, metavar="N", help="the prices or rules did not match")
     for x in (s, w, pr, pl):
-        x.add_argument("--min-percent", type=float, default=5, help="ignore arbs that return less than this")
+        x.add_argument("--min-percent", type=float, default=3, help="ignore arbs that return less than this")
     for x in (c, s, w, pr, pl):
         x.add_argument("--step", type=float, default=1, help="round stakes to this many dollars")
         x.add_argument("--goal", type=float, default=1, help="profit to beat when working out the least money needed")
