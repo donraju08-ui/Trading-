@@ -93,9 +93,17 @@ class T(unittest.TestCase):
 
     def test_watch_budget(self):
         self.assertEqual(checks_left(datetime(2026, 12, 31, 19, 51)), 1)
-        self.assertEqual(checks_left(datetime(2026, 12, 31, 8, 51)), 12)
-        self.assertEqual(checks_left(datetime(2026, 12, 27, 8, 51)), 8 + 4 * 12)  # from a Sunday
+        self.assertEqual(checks_left(datetime(2026, 12, 31, 5, 51)), 15)
+        self.assertEqual(checks_left(datetime(2026, 12, 27, 5, 51)), 11 + 4 * 15)  # from a Sunday
         self.assertEqual(checks_left(datetime(2026, 12, 31, 23, 0)), 1)
+
+    def test_player_sports(self):
+        pick = arb.player_sports
+        self.assertEqual(pick(30000, 450, 9), ["nfl", "nba"])
+        self.assertEqual([pick(420, 71, h) for h in (5, 6, 7)], [["nfl"], ["nba"], ["nfl"]])
+        self.assertEqual([pick(400, 68, h) for h in (8, 9, 10, 12)], [["nba"], [], ["nfl"], ["nba"]])
+        self.assertEqual([bool(pick(500, 450, h)) for h in (5, 6, 7)], [False, True, False])
+        self.assertEqual(pick(5, 1, 6), [])
 
     def test_props_across_all_apps(self):
         def book(key, over, under):

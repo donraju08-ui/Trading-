@@ -17,6 +17,7 @@ bet365 is compared whenever the API returns it.
 import argparse
 import itertools
 import json
+import math
 import os
 import sys
 import urllib.error
@@ -183,10 +184,10 @@ def credits_left(key):
 
 
 def checks_left(now):
-    """Hourly checks left this month, this one included: 12 a day, 8 on Sundays."""
+    """Hourly checks left this month, this one included: 15 a day, 11 on Sundays."""
     count, day = 0, now.replace(hour=0, minute=0, second=0, microsecond=0)
     while day.month == now.month:
-        for hour in range(8, 16 if day.weekday() == 6 else 20):
+        for hour in range(5, 16 if day.weekday() == 6 else 20):
             count += day.replace(hour=hour, minute=51) >= now - timedelta(minutes=30)
         day += timedelta(days=1)
     return max(count, 1)
@@ -345,12 +346,25 @@ def check_players(sports, a):
 
 def watch_players(a, now):
     """Use Arbifold when its credits stretch to this check. False when they do not."""
-    each = arbifold.credits_left() / checks_left(now)
-    if each < arbifold.COST * 0.7:
-        return False
-    both = each >= arbifold.COST * 2
-    check_players(list(arbifold.SPORTS) if both else [("nba", "nfl")[now.hour % 2]], a)
-    return True
+    sports = player_sports(arbifold.credits_left(), checks_left(now), now.hour)
+    if sports:
+        check_players(sports, a)
+    return bool(sports)
+
+
+def player_sports(left, checks, hour):
+    """Sports to check now. Early mornings come first; later checks share what is left."""
+    if left < arbifold.COST:
+        return []
+    each = left / checks
+    if each >= arbifold.COST * 2:
+        return ["nfl", "nba"]
+    every = 1
+    if each < arbifold.COST * 0.7 and not (hour < 8 and (each >= 3 or hour == 6)):
+        every = math.ceil(arbifold.COST * 0.9 / each)
+        if hour % every:
+            return []
+    return [("nba", "nfl")[hour // every % 2]]
 
 
 def watch_budget(key, now):
