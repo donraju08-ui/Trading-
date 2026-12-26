@@ -6,6 +6,7 @@
   arb.py scan --total 200               compare live odds (needs ODDS_API_KEY)
   arb.py scan --free --total 200        low credit: head to head only
   arb.py watch --total 200              hourly check: match winner only, spreads credits over the month
+  arb.py players --total 200            player bets in every NBA and NFL game, bet365 included (Arbifold)
   arb.py props --match Vikings          player bets for one game; 1 credit per bet type
   arb.py log                            this month's arbs and total profit
   arb.py log --real 3                   mark arb 3 as real after checking both apps (or --fake 3)
@@ -24,6 +25,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+import arbifold
 import arblog
 import dabble
 import props
@@ -322,6 +324,29 @@ def check_props(key, game, kinds, a):
     return compared, int(float(left))
 
 
+def check_players(sports, a):
+    """Player bets in every game of a sport, across all Australian apps including bet365."""
+    titles, hits = arbifold.apps(), []
+    for sport in sports:
+        events = arbifold.fetch(sport)
+        found, compared = arbifold.find(events, arbifold.SPORTS[sport], titles, a.total, a.step, 15,
+                                        datetime.now(timezone.utc), plan, when)
+        print(f"{sport.upper()} player bets: compared {compared}, {len(found)} arb(s) of any size")
+        hits += found
+    print(f"Arbifold credits left: {arbifold.credits_left()}")
+    report(hits, a)
+
+
+def watch_players(a, now):
+    """Use Arbifold when its credits stretch to this check. False when they do not."""
+    each = arbifold.credits_left() / checks_left(now)
+    if each < arbifold.COST * 0.7:
+        return False
+    both = each >= arbifold.COST * 2
+    check_players(list(arbifold.SPORTS) if both else [("nba", "nfl")[now.hour % 2]], a)
+    return True
+
+
 def watch_budget(key, now):
     left = credits_left(key)
     return min(left, max(1, left // checks_left(now)))
@@ -368,15 +393,20 @@ def main():
     pr.add_argument("--markets", help="for example player_sacks,player_rush_yds; default all for the sport")
     pr.add_argument("--total", type=float, default=100)
     pr.add_argument("--tz", default="Australia/Perth")
+    pl = sub.add_parser("players")
+    pl.add_argument("--sports", default="nfl,nba")
+    pl.add_argument("--total", type=float, default=100)
+    pl.add_argument("--tz", default="Australia/Perth")
+    pl.add_argument("--no-log", action="store_true")
     lg = sub.add_parser("log")
     lg.add_argument("--month", help="YYYY-MM, default this month")
     lg.add_argument("--tz", default="Australia/Sydney")
     mk = lg.add_mutually_exclusive_group()
     mk.add_argument("--real", type=int, metavar="N", help="both apps matched the prices and rules")
     mk.add_argument("--fake", type=int, metavar="N", help="the prices or rules did not match")
-    for x in (s, w, pr):
+    for x in (s, w, pr, pl):
         x.add_argument("--min-percent", type=float, default=5, help="ignore arbs that return less than this")
-    for x in (c, s, w, pr):
+    for x in (c, s, w, pr, pl):
         x.add_argument("--step", type=float, default=1, help="round stakes to this many dollars")
         x.add_argument("--goal", type=float, default=1, help="profit to beat when working out the least money needed")
     a = ap.parse_args()
@@ -403,6 +433,13 @@ def main():
         print(arblog.summary(a.month or f"{datetime.now(ZoneInfo(a.tz)):%Y-%m}"))
         return
 
+    if a.cmd == "players":
+        try:
+            check_players(a.sports.split(","), a)
+        except (RuntimeError, KeyError) as e:
+            sys.exit(f"Could not check: {e}")
+        return
+
     key = os.environ.get("ODDS_API_KEY")
     if not key:
         sys.exit("Set ODDS_API_KEY first (the-odds-api.com; a free key works).")
@@ -420,6 +457,11 @@ def main():
                 check_props(key, games[0], kinds, a)
                 return
             now = datetime.now(ZoneInfo(a.tz))
+            try:
+                if watch_players(a, now) and now.hour % 2:
+                    return  # match winners are checked on the even hours
+            except RuntimeError as e:
+                print(f"! {e}", file=sys.stderr)
             budget = watch_budget(key, now)
             plenty = budget >= 20  # enough to check match winners and player bets every hour
             if (plenty or now.hour % 2) and watch_props(key, a, now, budget - 2 * plenty) and not plenty:
