@@ -336,7 +336,7 @@ def check_players(sports, a):
     print("Apps: " + ", ".join(titles.values()))
     for sport in sports:
         events = arbifold.fetch(sport)
-        found, compared, odd = arbifold.find(events, arbifold.SPORTS[sport], titles, a.total, a.step, 15,
+        found, compared, odd = arbifold.find(events, arbifold.SPORTS[sport], titles, a.total, a.step, 30,
                                         datetime.now(timezone.utc), plan, when)
         print(f"{sport.upper()} player bets: compared {compared}, {len(found)} arb(s) of any size, "
               f"left out {odd} price(s) far above the other apps")
