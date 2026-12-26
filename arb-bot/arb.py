@@ -6,6 +6,7 @@
   arb.py scan --total 200               compare live odds (needs ODDS_API_KEY)
   arb.py scan --free --total 200        same apps, low credit: 3 sports, head to head only
   arb.py watch --total 200              hourly check: match winner only, spreads credits over the month
+  arb.py props --match Vikings          player bets for one game; 1 credit per bet type
   arb.py log                            this month's arbs and total profit
   arb.py log --real 3                   mark arb 3 as real after checking both apps (or --fake 3)
 
@@ -24,6 +25,7 @@ from zoneinfo import ZoneInfo
 
 import arblog
 import dabble
+import props
 
 API = "https://api.the-odds-api.com/v4/sports"
 BOOKS = {"dabble_au": "Dabble", "sportsbet": "Sportsbet"}
@@ -239,6 +241,90 @@ def show_least(legs, cap, goal, step):
     print(f"  Total to bet: ${small['spent']:.2f}")
 
 
+def report(hits, a):
+    for h in hits:
+        e = h["event"]
+        print(f"\n{'=' * 40}\n{' x '.join(dict.fromkeys(leg[0] for leg in h['legs']))} | {KINDS.get(h['kind'], h['kind'])}")
+        print(f"MATCH: {e['home_team']} vs {e['away_team']}")
+        print(f"Starts {when(e['commence_time']).astimezone(ZoneInfo(a.tz)):%A, %d %b %Y at %I:%M %p %Z}")
+        show(h["plan"], h["legs"])
+        show_least(h["legs"], a.total, a.goal, a.step)
+        for rule in h["rules"]:
+            print(f"Dabble market: {rule}")
+        if h["kind"].startswith("Player"):
+            print("Check both apps' rules for overtime and for a player who does not play.")
+        else:
+            print("Overtime and tie rules must be the same in both apps, or both bets can lose.")
+        print(f"Status: odds up to {h['age']:.0f} min old, check both apps before betting")
+    if hits and not a.no_log:
+        added = arblog.add(hits, datetime.now(timezone.utc), ZoneInfo(a.tz))
+        print(f"\nSaved {added} new arb(s) to the log. See them with: arb.py log")
+    if hits:
+        print("\nCheck both live prices, the line and the rules in the apps before placing either bet.")
+
+
+def get(path, key, **params):
+    q = urllib.parse.urlencode({"apiKey": key, **params})
+    try:
+        with urllib.request.urlopen(f"{API}/{path}?{q}", timeout=20) as r:
+            return json.load(r), r.headers.get("x-requests-remaining")
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"HTTP {e.code}: {e.read().decode(errors='replace')[:200]}") from None
+    except (urllib.error.URLError, TimeoutError) as e:
+        raise RuntimeError(f"cannot connect: {getattr(e, 'reason', e)}") from None
+
+
+def prop_games(key, hours=None, text=""):
+    """Upcoming games both sources have, soonest first. Costs no credits."""
+    now, games = datetime.now(timezone.utc), []
+    for sport in props.STATS:
+        try:
+            fixtures, (events, _) = dabble.fetch(sport), get(f"{sport}/events", key)
+        except RuntimeError as e:
+            print(f"! {sport}: {e}", file=sys.stderr)
+            continue
+        for e in events:
+            start = when(e["commence_time"])
+            if start <= now or (hours and start > now + timedelta(hours=hours)):
+                continue
+            if text.lower() not in f"{e['home_team']} {e['away_team']}".lower():
+                continue
+            f = dabble.match(e, fixtures)
+            if f:
+                games.append((start, sport, e, f["id"]))
+    return sorted(games, key=lambda g: g[0])
+
+
+def check_props(key, game, kinds, a):
+    _, sport, event, fixture = game
+    print(f"Player bets: {event['away_team']} at {event['home_team']} ({', '.join(kinds)})")
+    print(f"This check uses up to {len(kinds)} credits.")
+    data, left = get(f"{sport}/events/{event['id']}/odds", key, bookmakers="sportsbet",
+                     markets=",".join(kinds), oddsFormat="decimal")
+    stats = {k: props.STATS[sport][k] for k in kinds}
+    hits, compared = props.find(data, props.fetch(fixture), stats, a.total, a.step, 0.01, 10,
+                                datetime.now(timezone.utc), plan, when)
+    print(f"Compared {compared} matching player bets. {len(hits)} arb(s). API credits left: {left}")
+    report(hits, a)
+
+
+def watch_props(key, a, now):
+    """Every other hour, spend the check on one game's player bets. False when none are on."""
+    if now.hour % 2 == 0:
+        return False
+    games = prop_games(key, hours=24)
+    if not games:
+        return False
+    left, turn = credits_left(key), now.hour // 2
+    budget = min(left, max(1, left // checks_left(now)))
+    game = games[turn % len(games)]
+    kinds = pick_sports(list(props.STATS[game[1]]), budget, turn // len(games))
+    if not kinds:
+        return False
+    check_props(key, game, kinds, a)
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -259,13 +345,18 @@ def main():
     w = sub.add_parser("watch")
     w.add_argument("--total", type=float, default=100)
     w.add_argument("--tz", default="Australia/Perth")
+    pr = sub.add_parser("props")
+    pr.add_argument("--match", required=True, help="part of a team name")
+    pr.add_argument("--markets", help="for example player_sacks,player_rush_yds; default all for the sport")
+    pr.add_argument("--total", type=float, default=100)
+    pr.add_argument("--tz", default="Australia/Perth")
     lg = sub.add_parser("log")
     lg.add_argument("--month", help="YYYY-MM, default this month")
     lg.add_argument("--tz", default="Australia/Sydney")
     mk = lg.add_mutually_exclusive_group()
     mk.add_argument("--real", type=int, metavar="N", help="both apps matched the prices and rules")
     mk.add_argument("--fake", type=int, metavar="N", help="the prices or rules did not match")
-    for x in (c, s, w):
+    for x in (c, s, w, pr):
         x.add_argument("--step", type=float, default=1, help="round stakes to this many dollars")
         x.add_argument("--goal", type=float, default=1, help="profit to beat when working out the least money needed")
     a = ap.parse_args()
@@ -295,6 +386,22 @@ def main():
     key = os.environ.get("ODDS_API_KEY")
     if not key:
         sys.exit("Set ODDS_API_KEY first (the-odds-api.com; a free key works).")
+    if a.cmd in ("watch", "props"):
+        a.no_log = False
+        try:
+            if a.cmd == "props":
+                games = prop_games(key, text=a.match)
+                if not games:
+                    sys.exit("No upcoming NFL, NBA or NBL game with that team name in both apps.")
+                kinds = [k for k in props.STATS[games[0][1]] if not a.markets or k in a.markets.split(",")]
+                if not kinds:
+                    sys.exit("Bet types for this sport: " + ", ".join(props.STATS[games[0][1]]))
+                check_props(key, games[0], kinds, a)
+                return
+            if watch_props(key, a, datetime.now(ZoneInfo(a.tz))):
+                return
+        except RuntimeError as e:
+            sys.exit(f"Could not check: {e}")
     if a.cmd == "watch":
         a.free, a.markets, a.min_profit, a.max_age, a.no_log = False, "h2h", 0.01, 10, False
         try:
@@ -327,22 +434,7 @@ def main():
     if missing:
         print("NOT CHECKED, no odds returned: " + ", ".join(missing))
     print(f"Compared {compared} matching markets. {len(hits)} arb(s). API credits left: {left}")
-    for h in hits:
-        e = h["event"]
-        print(f"\n{'=' * 40}\n{' x '.join(dict.fromkeys(leg[0] for leg in h['legs']))} | {KINDS[h['kind']]}")
-        print(f"MATCH: {e['home_team']} vs {e['away_team']}")
-        print(f"Starts {when(e['commence_time']).astimezone(ZoneInfo(a.tz)):%A, %d %b %Y at %I:%M %p %Z}")
-        show(h["plan"], h["legs"])
-        show_least(h["legs"], a.total, a.goal, a.step)
-        for rule in h["rules"]:
-            print(f"Dabble market: {rule}")
-        print("Overtime and tie rules must be the same in both apps, or both bets can lose.")
-        print(f"Status: odds up to {h['age']:.0f} min old, check both apps before betting")
-    if hits and not a.no_log:
-        added = arblog.add(hits, datetime.now(timezone.utc), ZoneInfo(a.tz))
-        print(f"\nSaved {added} new arb(s) to the log. See them with: arb.py log")
-    if hits:
-        print("\nCheck both live prices, the line and the rules in the apps before placing either bet.")
+    report(hits, a)
 
 
 if __name__ == "__main__":

@@ -76,6 +76,19 @@ def outcome(kind, name, price, event):
     return {"name": label, "point": float(m[2]), "price": price}
 
 
+def match(event, fixtures):
+    """The open Dabble fixture for a feed event, or None."""
+    start = datetime.fromisoformat(event["commence_time"].replace("Z", "+00:00"))
+    for f in fixtures:
+        teams = re.split(r" @ | v ", f["name"])
+        if (f["status"] == "Open" and len(teams) == 2
+                and {side(t, event) for t in teams} == {event["home_team"], event["away_team"]}
+                and abs((datetime.fromisoformat(f["advertisedStart"].replace("Z", "+00:00"))
+                         - start).total_seconds()) < 7200):
+            return f
+    return None
+
+
 def merge(events, fixtures, now):
     """Add Dabble to each feed event it matches; returns how many matched."""
     matched = 0

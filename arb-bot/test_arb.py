@@ -5,7 +5,8 @@ from datetime import datetime, timezone
 
 import arblog
 import dabble
-from arb import checks_left, find, least, pick_sports, plan
+import props
+from arb import checks_left, find, least, pick_sports, plan, when
 
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
@@ -49,6 +50,34 @@ class T(unittest.TestCase):
         cents = least((2.1, 2.0), 200, step=0.01)
         self.assertLess(cents["spent"], 64)
         self.assertGreater(min(cents["profits"]), 1)
+
+    def props(self, feed, dab, updated="2025-12-31T23:59:00Z", single=True):
+        e = {"id": "1", "home_team": "A", "away_team": "B", "commence_time": "2026-01-02T00:00:00Z",
+             "bookmakers": [{"key": "sportsbet", "markets": [{"key": "player_sacks", "last_update": updated,
+                 "outcomes": [dict(zip(("description", "name", "point", "price"), o)) for o in feed]}]}]}
+        d = {"markets": [{"id": 1, "name": "Sacks O/U", "status": "open", "isDisplayed": True,
+                          "isSingleAllowed": single}],
+             "selections": [{"id": i, "name": n} for i, (n, _) in enumerate(dab)],
+             "prices": [{"selectionId": i, "marketId": 1, "price": p} for i, (_, p) in enumerate(dab)]}
+        return props.find(e, d, {"player_sacks": "Sacks"}, 200, 1, 0.01, 10, NOW, plan, when)
+
+    def test_props(self):
+        hits, n = self.props([("Tim Settle", "Over", 0.5, 2.63)], [("Tim Settle Jr. Under 0.5 Sacks", 1.83),
+                                                                  ("Tim Settle Jr. Over 0.5 Sacks", 2.0)])
+        self.assertEqual((n, hits[0]["plan"]["stakes"]), (1, [82, 118]))
+        self.assertEqual([l[0] for l in hits[0]["legs"]], ["Sportsbet", "Dabble"])
+
+    def test_props_must_match(self):
+        feed = [("Tim Settle", "Over", 0.5, 2.63)]
+        for name in ("Tim Settle Under 1.5 Sacks", "Tom Settle Under 0.5 Sacks",
+                     "Tim Settle Over 0.5 Sacks", "Tim Settle Under 0.5 1st Half Sacks"):
+            self.assertEqual(self.props(feed, [(name, 1.83)]), ([], 0))
+        self.assertEqual(self.props(feed, [("Tim Settle Under 0.5 Sacks", 1.83)],
+                                    updated="2025-12-31T20:00:00Z"), ([], 0))
+
+    def test_props_skip_pickem_only(self):
+        self.assertEqual(self.props([("Tim Settle", "Over", 0.5, 2.63)],
+                                    [("Tim Settle Under 0.5 Sacks", 1.83)], single=False), ([], 0))
 
     def test_watch_budget(self):
         self.assertEqual(checks_left(datetime(2026, 12, 31, 19, 51)), 1)
